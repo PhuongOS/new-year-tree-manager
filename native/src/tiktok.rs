@@ -689,6 +689,21 @@ fn handle_bridge_message(
                 push_event(events_tx, dropped, wake, "tiktok.like", msg["data"].clone());
             }
         }
+        "chat" => {
+            if msg["data"].is_object() {
+                push_event(events_tx, dropped, wake, "tiktok.chat", msg["data"].clone());
+            }
+        }
+        "follow" => {
+            if msg["data"].is_object() {
+                push_event(events_tx, dropped, wake, "tiktok.follow", msg["data"].clone());
+            }
+        }
+        "share" => {
+            if msg["data"].is_object() {
+                push_event(events_tx, dropped, wake, "tiktok.share", msg["data"].clone());
+            }
+        }
         "gifts_catalog" => {
             if let Some(items) = msg["items"].as_array()
                 && !items.is_empty()

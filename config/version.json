@@ -1,15 +1,15 @@
 {
-  "version": "2.1.0",
-  "releasedAt": "2026-12-31T03:40:07Z",
+  "version": "2.2.0",
+  "releasedAt": "2026-12-31T04:27:27Z",
   "minRequired": "2.0.0",
   "changelog": [
-    "Chuyển cơ chế kết nối TikTok LIVE sang thư viện chính chủ zerodytrash/TikTok-Live-Connector v2.6.0 (sidecar Node.js SEA độc lập, không cần cài Node)",
-    "Sửa lỗi 401 khi kết nối miễn phí không cần API Key EulerStream + tối ưu tìm Room ID nhanh",
-    "Bổ sung tùy chọn Cookie phiên TikTok (sessionId / tt-target-idc) mã hóa Windows DPAPI",
-    "Gắn Windows Job Object đảm bảo tắt tiến trình cầu nối sạch sẽ 100% khi đóng ứng dụng"
+    "Tích hợp bộ 3D Eteru V2 (5 Đào cổ thụ + 5 Mai vàng + Lân 3D độc lập 8 phối màu), xóa bỏ hoàn toàn 3D cũ",
+    "Hỗ trợ nhiều Con Lân 3D xuất hiện cùng lúc (tối đa 6 con trên 1 WebGL2 context 60 FPS) kèm đầy đủ 35 động tác, vị trí/kích thước và câu đối tùy chỉnh",
+    "Tự động map điểm bám 3D theo cành cây lắc theo gió thật + chuẩn Import mô-đun 3D rời (.fgs3d / .vfx.json)",
+    "Thêm hệ thống Quy tắc Sự kiện TikTok LIVE (quà, xu, combo, mốc tim, follow, share, chat) kích hoạt Lân múa & câu đối động {sender}/{gift}/{qty} đồng bộ OBS"
   ],
-  "downloadUrl": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/releases-bin/FestivalGiftStudio-v2.1.0-win64.zip",
-  "size": 41565378,
-  "sha256": "ac17479030d564bdbe0d01050e406269ad36ddcc1b4b33cbbb0d42b6e9d60f1a",
-  "signature": "PVlon3DVPUI9ODPfcA6kAGuHuXp3LFMOhyJ+Mqsws7zT6YqQk8rtQNM36svD89bCjQvhbov8zbBo1mmx2LfrBg=="
+  "downloadUrl": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/releases-bin/FestivalGiftStudio-v2.2.0-win64.zip",
+  "size": 41715023,
+  "sha256": "9bd64f6ed90e3baa100d20b7025d30b02315b75eb6958e47c9faa844014b32f2",
+  "signature": "6jYbpFWjGgL+BtjRP/P1wmcRavPVmEITJ7nrrLHseErwNOYmSlpnbu3z5p63xhttg0OPXD5xrobawDWBfaAODg=="
 }

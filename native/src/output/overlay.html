@@ -6,6 +6,7 @@
 <script>
 'use strict';
 // Output-only adapter inside OBS CEF. All editing and project state stay in the Rust app.
+// Shares ONE single WebGL2 context via `FGS3DStage` for Eteru V2 3D Trees + Multi-Lion Dance + Wind-Locked Hang Points.
 const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d',{alpha:true});
 const sessionToken=(typeof location!=='undefined'&&typeof URLSearchParams!=='undefined')?(new URLSearchParams(location.search).get('t')||''):'';
 let project={},catalog={},etag='',lastSeason='noel',animation=0;
@@ -30,39 +31,54 @@ function image(src){
  img.src=assetUrl(src);
  return null;
 }
-function is3dMode(){return project.treeMode==='3d'&&typeof project.tree3dId==='string'&&project.tree3dId.length>0}
-function isLiveAttached3d(raw){
- if(!is3dMode()||!raw?.live)return false;
- const cfg=project.live||{},now=Date.now();
- if(cfg.drop===true&&raw.liveDropAt>0&&now>=raw.liveDropAt)return false;
- return raw.treeAttached!==false;
+function activeTree3dItem(){
+ const id=project.tree3dId;
+ if(!id||!Array.isArray(catalog.trees3d))return null;
+ return catalog.trees3d.find(t=>t.id===id)||null;
 }
-let threePromise=null;
-const tree3dPromises=new Map();
-const t3d={key:null,id:null,api:null,loadingKey:null,host:null};
-function load3dScript(url){
+function is3dMode(){return project.treeMode==='3d'&&typeof project.tree3dId==='string'&&project.tree3dId.length>0&&!!activeTree3dItem()}
+function visibleLions(){return (project.objects||[]).filter(o=>o.type==='lion3d'&&o.hidden!==true)}
+function needs3dStage(){return (is3dMode()&&project.treeHidden!==true)||visibleLions().length>0}
+
+// --- Unified Single-WebGL2 3D Loader & Stage ---
+let runtimePromise=null;
+const modulePromises=new Map();
+let stage3d=null;
+let projectedAnchors3d=[];
+
+function loadScript(url){
  return new Promise((ok,err)=>{
   if(typeof document==='undefined'||!document.head)return err(new Error('no DOM'));
   const s=document.createElement('script');s.src=url;s.async=true;s.onload=ok;s.onerror=()=>err(new Error('load '+url));document.head.appendChild(s);
  });
 }
-function ensure3dHost(){
- const iw=Math.round(clamp(n(project.treeImage?.width,680),200,1400));
- const ih=Math.round(clamp(n(project.treeImage?.height,960),200,1400));
- if(t3d.host){
-  if(t3d.host.dataset.dim!==iw+'x'+ih){t3d.host.dataset.dim=iw+'x'+ih;t3d.host.style.width=iw+'px';t3d.host.style.height=ih+'px'}
-  return t3d.host;
+function ensure3dRuntime(){
+ if(typeof window!=='undefined'&&window.THREE&&window.FGS3DStage)return Promise.resolve();
+ if(!runtimePromise){
+  const q=sessionToken?'?t='+encodeURIComponent(sessionToken):'';
+  runtimePromise=loadScript('3d/three.min.js'+q)
+   .then(()=>loadScript('3d/stage.js'+q))
+   .catch(e=>{runtimePromise=null;throw e});
  }
- if(typeof document==='undefined'||!document.body)return null;
- const d=document.createElement('div');
- d.dataset.dim=iw+'x'+ih;
- d.style.cssText=`position:fixed;left:-9999px;top:0;width:${iw}px;height:${ih}px;pointer-events:none;opacity:0;overflow:hidden`;
- document.body.appendChild(d);t3d.host=d;return d;
+ return runtimePromise;
 }
-function dispose3d(){
- t3d.loadingKey=null;
- if(t3d.api){try{t3d.api.dispose()}catch{}t3d.api=null}
- t3d.key=null;t3d.id=null;
+function ensure3dModule(modId){
+ if(!modId)return Promise.resolve(null);
+ const reg=typeof window!=='undefined'?window.__FGS_3D_V2__:null;
+ if(reg&&reg.modules&&reg.modules[modId])return Promise.resolve(reg.modules[modId]);
+ if(!modulePromises.has(modId)){
+  const q=sessionToken?'?t='+encodeURIComponent(sessionToken):'';
+  const p=ensure3dRuntime()
+   .then(()=>loadScript('3d/module/'+encodeURIComponent(modId)+'.js'+q))
+   .then(()=>window.__FGS_3D_V2__?.modules?.[modId]||null)
+   .catch(e=>{modulePromises.delete(modId);throw e});
+  modulePromises.set(modId,p);
+ }
+ return modulePromises.get(modId);
+}
+function dispose3dStage(){
+ if(stage3d){try{stage3d.dispose()}catch{}stage3d=null}
+ projectedAnchors3d=[];
 }
 function activeHeartFx(now=Date.now()){
  const cfg=project.live||{};
@@ -70,57 +86,47 @@ function activeHeartFx(now=Date.now()){
  if(Array.isArray(cfg.heartStormEffects)&&cfg.heartStormEffects.length)return cfg.heartStormEffects;
  return ['snow'];
 }
-function apply3dProps(){
- if(!t3d.api||!is3dMode())return;
- const opts=project.tree3dOptions||{};
- t3d.api.setOptions({spinSpeed:n(opts.spinSpeed,1),wind:n(opts.wind,1),decorations:opts.decorations!==false,paused:false});
- t3d.api.setShowAnchors(false);
- t3d.api.setMaxAnchors(n(project.live?.max,24));
- t3d.api.setCustomOffsets(project.hangPoints3d||{});
- if(typeof t3d.api.setMilestoneEffects==='function'){
+function sync3dStage(now=Date.now()){
+ if(!needs3dStage()){dispose3dStage();return}
+ const neededMods=new Set();
+ const treeItem=is3dMode()&&project.treeHidden!==true?activeTree3dItem():null;
+ if(treeItem)neededMods.add(treeItem.moduleId||treeItem.id);
+ const lions=visibleLions();
+ for(const l of lions)neededMods.add(l.moduleId||'lan-eteru-v4');
+
+ if(typeof window==='undefined'||!window.THREE||!window.FGS3DStage){
+  ensure3dRuntime().then(()=>{for(const m of neededMods)ensure3dModule(m);sync3dStage(Date.now())}).catch(()=>{});
+  return;
+ }
+ let allLoaded=true;
+ for(const m of neededMods){
+  if(!window.__FGS_3D_V2__?.modules?.[m]){
+   allLoaded=false;
+   ensure3dModule(m).then(()=>render(performance.now())).catch(()=>{});
+  }
+ }
+ if(!stage3d){
+  stage3d=window.FGS3DStage.createStage(window.THREE,{maxDpr:1});
+ }
+ if(treeItem&&window.__FGS_3D_V2__?.modules?.[treeItem.moduleId||treeItem.id]){
   const live=project.live||{};
-  t3d.api.setMilestoneEffects({effects:activeHeartFx(Date.now()),startedAt:n(live.heartStormFrom,0),untilAt:n(live.heartStormUntil,0),seq:n(live.heartStormSeq,0)});
+  stage3d.syncTree({
+   key:(project.seasonId||'tet')+'/'+treeItem.id,
+   moduleId:treeItem.moduleId||treeItem.id,
+   defaults:treeItem.defaults||{},
+   options:project.tree3dOptions||{},
+   transform:{treeX:n(project.treeX,0),treeY:n(project.treeY,0),treeScale:n(project.treeScale,100),treeRot:n(project.treeRot,0)},
+   customOffsets:project.hangPoints3d||{},
+   milestone:{effects:activeHeartFx(now),startedAt:n(live.heartStormFrom,0),untilAt:n(live.heartStormUntil,0),seq:n(live.heartStormSeq,0)},
+   hidden:false,
+  });
+ }else{
+  stage3d.syncTree(null);
  }
- const list=[];let idx=0;
- for(const raw of project.objects||[]){
-  if(raw.hidden===true||!isLiveAttached3d(raw))continue;
-  const vis=liveVisual(raw);if(!vis)continue;
-  const sender=project.live?.names===true?[...(raw.sender||'')].slice(0,14).join('')+' ':'';
-  const imgSrc=raw.src||(raw.type==='ball'?source('balls',n(raw.shape,10)-10):'');
-  list.push({id:raw.id,imageUrl:assetUrl(imgSrc),size:n(vis.size,n(raw.size,94)),hangIndex:Number.isInteger(raw.hangIndex)?raw.hangIndex:idx,updated:n(raw.updated,n(raw.born,0)),caption:sender+'×'+n(raw.liveQty,1)});
-  idx++;
- }
- t3d.api.syncLiveGifts(list);
+ stage3d.syncLions(lions,project.live?.lionRuntime||{},now);
+ if(!allLoaded)return;
 }
-function lookup3dFactory(season,id){
- const reg=typeof window!=='undefined'?window.__FGS_TREE_FACTORIES__:null;
- if(!reg)return null;
- return reg[season+'/'+id]||(season==='noel'?reg[id]:null)||null;
-}
-function sync3d(){
- if(!is3dMode()||project.treeHidden===true){dispose3d();return}
- const season=project.seasonId||'noel',id=project.tree3dId,key=season+'/'+id;
- if(t3d.key===key&&t3d.api){apply3dProps();return}
- if(t3d.loadingKey===key)return;
- const host=ensure3dHost();if(!host)return;
- dispose3d();t3d.loadingKey=key;
- const q=sessionToken?'?t='+encodeURIComponent(sessionToken):'';
- if(!threePromise){
-  threePromise=(typeof window!=='undefined'&&window.THREE)?Promise.resolve(window.THREE):load3dScript('3d/three.min.js'+q).then(()=>window.THREE).catch(e=>{threePromise=null;throw e});
- }
- let fp=tree3dPromises.get(key);
- if(!fp){
-  fp=threePromise.then(()=>load3dScript('3d/tree/'+encodeURIComponent(season)+'/'+encodeURIComponent(id)+'.js'+q)).then(()=>lookup3dFactory(season,id)).catch(e=>{tree3dPromises.delete(key);throw e});
-  tree3dPromises.set(key,fp);
- }
- fp.then(factory=>{
-  if(t3d.loadingKey!==key||!is3dMode()||(project.seasonId||'noel')!==season||project.tree3dId!==id||project.treeHidden===true||typeof factory!=='function'){if(t3d.loadingKey===key)t3d.loadingKey=null;return}
-  host.replaceChildren();
-  t3d.api=factory(window.THREE,host,{preserveDrawingBuffer:true,maxDpr:1,maxFps:30});
-  t3d.key=key;t3d.id=id;t3d.loadingKey=null;
-  apply3dProps();render(performance.now());
- }).catch(()=>{if(t3d.loadingKey===key)t3d.loadingKey=null});
-}
+
 function buildFilter(o){
  if(!o||typeof o!=='object')return 'none';
  const l=n(o.light,100),s=n(o.sat,100),h=n(o.hue,0),c=n(o.contrast,100),g=n(o.glow,0);
@@ -237,7 +243,7 @@ function particles(ms){
   }
  }
 }
-function hanging(rest,result,time,reference,swing=true){
+function hanging(rest,result,time,reference,swing=true,hookOverride=null){
  const size=n(result.size,94),length=reference*(.48+clamp(n(rest.cord,65),0,200)/100),base=n(rest.rot,0)*Math.PI/180;
  const born=n(rest.born,0),updated=Math.max(born,n(rest.updated,born)),id=n(rest.id,0);
  const speed=clamp(n(rest.speed,100),0,300)/100,intensity=clamp(n(rest.intensity,100),0,200)/100;
@@ -250,17 +256,18 @@ function hanging(rest,result,time,reference,swing=true){
   angle=clamp(sway+breeze+impulse,-.62,.62);
  }
  const rotation=base+angle;
- const hookX=n(rest.x,360)+Math.sin(base)*length,hookY=n(rest.y,680)-Math.cos(base)*length;
+ const hookX=hookOverride?hookOverride.x:n(rest.x,360)+Math.sin(base)*length;
+ const hookY=hookOverride?hookOverride.y:n(rest.y,680)-Math.cos(base)*length;
  const x=hookX-Math.sin(rotation)*length,y=hookY+Math.cos(rotation)*length;
  Object.assign(result,{x,y,rot:rotation*180/Math.PI,_hanger:{x:hookX,y:hookY,endX:x+Math.sin(rotation)*size*.42,endY:y-Math.cos(rotation)*size*.42,width:Math.max(2.2,size*.036),radius:Math.max(3.2,size*.048)}});
  return result;
 }
-function liveVisual(o){
+function liveVisual(o,fallback3dIdx=0){
  if(!o.live)return o.anim===10&&o.type!=='media'?hanging(o,{...o},Date.now(),n(o.size,94)):o;
  const cfg=project.live||{},time=Date.now(),drop=cfg.drop===true&&o.liveDropAt>0&&time>=o.liveDropAt;
  const expiry=n(o.liveExpireAt,0),left=Math.max(0,expiry-time)/Math.max(1,n(o.liveTTL,60000));
  if(cfg.decay===true&&expiry>0&&time>=expiry&&!drop)return null;
- const attached=o.treeAttached!==false&&o.treeAnchor&&typeof o.treeAnchor==='object';
+ const attached=o.treeAttached!==false&&(o.treeAnchor&&typeof o.treeAnchor==='object'||is3dMode());
  if(!drop&&attached&&(project.treeHidden===true||o.attachmentUnavailable===true))return null;
  const inherited=!drop&&attached?clamp(n(project.treeOpacity,100),0,100)/100:1;
  const global=clamp(n(cfg.globalScale,100),40,200)/100,maxSize=clamp(n(cfg.maxGiftSize,150),60,300);
@@ -282,8 +289,13 @@ function liveVisual(o){
   Object.assign(result,{size,x:floorX,y:Math.max(1201,floorY-bounce),rot:n(o.dropRotation,n(o.rot,0))});
  }else if(o.treeAttached!==false&&(o.anim==null||o.anim===10)){
   const spinBoost=activeHeartFx(time).includes('festive_spin');
-  const rest={...o,cord:n(cfg.cord,65),speed:n(cfg.swingSpeed,100)+(spinBoost?45:0),intensity:n(cfg.swingIntensity,100)+(spinBoost?40:0)};
-  hanging(rest,result,time,Math.min(n(o.size,94)*global,maxSize),cfg.swing!==false);
+  let hookOverride=null;
+  if(is3dMode()&&projectedAnchors3d.length>0){
+   const slot=Number.isInteger(o.hangIndex)?o.hangIndex%projectedAnchors3d.length:fallback3dIdx%projectedAnchors3d.length;
+   hookOverride=projectedAnchors3d[slot];
+  }
+  const rest={...o,cord:n(cfg.cord,65),speed:n(cfg.swingSpeed,100)+(spinBoost?45:0),intensity:n(cfg.swingIntensity,100)+(spinBoost?40:0),rot:hookOverride?0:n(o.rot,0)};
+  hanging(rest,result,time,Math.min(n(o.size,94)*global,maxSize),cfg.swing!==false,hookOverride);
   const born=n(o.born,0);
   if(o.liveFlyIn===true&&born>0&&time>=born&&time-born<550){
    const p=clamp((time-born)/550,0,1),ease=1-Math.pow(1-p,3);
@@ -299,46 +311,72 @@ function caption(text,x,y,size,opacity){
  const width=ctx.measureText(text).width+8;ctx.fillStyle='rgba(0,0,0,.75)';ctx.fillRect(x-width/2,y-size/2-2,width,size+4);
  ctx.fillStyle='white';ctx.fillText(text,x,y);ctx.restore();
 }
+function is3dLayerEntry(entry){
+ if(entry.key==='tree')return is3dMode()&&project.treeHidden!==true;
+ return entry.object?.type==='lion3d'&&entry.object?.hidden!==true;
+}
 function render(ms){
  ctx.clearRect(0,0,720,1280);
- function paintTree(){
- if(project.treeHidden!==true){
-  if(is3dMode()){
-   ensure3dHost();
-   sync3d();
-   if(t3d.api&&t3d.api.canvas&&t3d.api.canvas.width>0&&t3d.api.canvas.height>0){
-    const iw=n(project.treeImage?.width,680),ih=n(project.treeImage?.height,960);
-    const factor=clamp(n(project.treeScale,100),10,400)/100;
-    const fit=Math.min(670/iw,1020/ih),w=iw*fit*factor,h=ih*fit*factor;
-    const cx=360+n(project.treeX,0),cy=680+n(project.treeY,0)+(440-ih*fit/2)*factor;
-    const filter=buildFilter(project.treeFilter);
-    ctx.save();ctx.translate(cx,cy);ctx.rotate(n(project.treeRot,0)*Math.PI/180);ctx.globalAlpha=clamp(n(project.treeOpacity,100),0,100)/100;
-    if(filter&&filter!=='none')ctx.filter=filter;
-    ctx.drawImage(t3d.api.canvas,-w/2,-h/2,w,h);
-    ctx.restore();
-   }
-  }else{
-   dispose3d();
-   const src=project.customTree?.src||source('trees',project.tree||0),img=image(src);
-   if(img){const factor=clamp(n(project.treeScale,100),10,400)/100;
-    const fit=Math.min(670/img.naturalWidth,1020/img.naturalHeight),h=img.naturalHeight*fit;
-    paint(src,360+n(project.treeX,0),680+n(project.treeY,0)+(440-h/2)*factor,
-     img.naturalWidth*fit*factor,h*factor,n(project.treeRot,0),clamp(n(project.treeOpacity,100),0,100)/100,buildFilter(project.treeFilter))}
+ const now=Date.now();
+ if(needs3dStage()){
+  sync3dStage(now);
+  if(stage3d&&stage3d.hasActiveContent()){
+   stage3d.step(ms);
+   projectedAnchors3d=is3dMode()?stage3d.getProjectedAnchors(n(project.live?.max,50)):[];
   }
  }else{
-  dispose3d();
+  dispose3dStage();
  }
- }
+
  const objects=project.objects||[];
  const entries=[{key:'tree',object:null},...objects.map((object,index)=>({object,key:Number.isInteger(object.id)?'object:'+object.id:'index:'+index}))];
  const defaults=[entries[0],...entries.slice(1).filter(e=>e.object.type!=='banner'),...entries.slice(1).filter(e=>e.object.type==='banner')];
  const ordered=[];
  for(const key of project.layerOrder||[]){const entry=entries.find(e=>e.key===key);if(entry&&!ordered.includes(entry))ordered.push(entry)}
  for(const entry of defaults)if(!ordered.includes(entry))ordered.push(entry);
- for(const entry of ordered){
-  if(entry.key==='tree'){paintTree();continue}
-  if(isLiveAttached3d(entry.object))continue;
-  const object=liveVisual(entry.object);if(!object)continue;
+
+ let live3dIdx=0;
+ for(let i=0;i<ordered.length;i++){
+  const entry=ordered[i];
+  // Batch contiguous 3D layers (Tree 3D + adjacent Lion 3D layers) into ONE Z-buffered WebGL2 pass!
+  if(is3dLayerEntry(entry)){
+   let includeTree=false;
+   const lionIds=new Set();
+   let j=i;
+   while(j<ordered.length&&is3dLayerEntry(ordered[j])){
+    if(ordered[j].key==='tree')includeTree=true;
+    else if(ordered[j].object?.id!=null)lionIds.add(ordered[j].object.id);
+    j++;
+   }
+   i=j-1;
+   if(stage3d&&stage3d.hasActiveContent()){
+    const glCanvas=stage3d.renderPass(includeTree,lionIds);
+    const treeFilter=includeTree?buildFilter(project.treeFilter):'none';
+    const treeOp=includeTree?clamp(n(project.treeOpacity,100),0,100)/100:1;
+    ctx.save();
+    ctx.globalAlpha=treeOp;
+    if(treeFilter&&treeFilter!=='none')ctx.filter=treeFilter;
+    ctx.drawImage(glCanvas,0,0,720,1280);
+    ctx.restore();
+   }
+   continue;
+  }
+
+  if(entry.key==='tree'){
+   if(project.treeHidden!==true&&!is3dMode()){
+    const src=project.customTree?.src||source('trees',project.tree||0),img=image(src);
+    if(img){
+     const factor=clamp(n(project.treeScale,100),10,400)/100;
+     const fit=Math.min(670/img.naturalWidth,1020/img.naturalHeight),h=img.naturalHeight*fit;
+     paint(src,360+n(project.treeX,0),680+n(project.treeY,0)+(440-h/2)*factor,
+      img.naturalWidth*fit*factor,h*factor,n(project.treeRot,0),clamp(n(project.treeOpacity,100),0,100)/100,buildFilter(project.treeFilter));
+    }
+   }
+   continue;
+  }
+
+  if(entry.object.type==='lion3d')continue;
+  const object=liveVisual(entry.object,live3dIdx++);if(!object)continue;
   if(object.hidden===true||(object.type==='heartjar'&&object.enabled===false))continue;
   const size=clamp(n(object.size,94),12,1200),x=n(object.x,360),y=n(object.y,680),rotation=n(object.rot,0),opacity=clamp(n(object.opacity,100),0,100)/100;
   let w=size,h=size,src=object.src||'';
@@ -367,7 +405,7 @@ function render(ms){
 }
 let lastFrame=0,wasAnimating=false;
 function tick(ms){
- const animating=(is3dMode()&&project.treeHidden!==true)||(Array.isArray(project.fx)&&project.fx.some(id=>id===0||id===3))||project.live?.heartStormUntil>Date.now()||project.live?.giftBurstUntil>Date.now()||(project.objects||[]).some(o=>o.live||o.anim===10||o.type==='media'&&o.mediaKind!=='image');
+ const animating=needs3dStage()||(Array.isArray(project.fx)&&project.fx.some(id=>id===0||id===3))||project.live?.heartStormUntil>Date.now()||project.live?.giftBurstUntil>Date.now()||(project.objects||[]).some(o=>o.live||o.anim===10||o.type==='media'&&o.mediaKind!=='image');
  if((animating||wasAnimating)&&ms-lastFrame>=16){render(ms);lastFrame=ms;wasAnimating=animating}
  animation=requestAnimationFrame(tick);
 }
@@ -378,10 +416,18 @@ async function poll(){
    const season=project.seasonId||'noel';
    if(season!==lastSeason){
     lastSeason=season;
-    dispose3d();
+    dispose3dStage();
+    modulePromises.clear();
     const catResp=await fetch('catalog',{cache:'no-cache'});
     if(catResp.ok){catalog=await catResp.json();}
     for(const [src] of images)if(!src.startsWith('media:')&&!src.startsWith('https://'))images.delete(src);
+   }else{
+    // Periodically refresh catalog if new user 3D modules were imported
+    const hasUnknownMod=visibleLions().some(l=>l.moduleId&&!window.__FGS_3D_V2__?.modules?.[l.moduleId])||(project.treeMode==='3d'&&!activeTree3dItem());
+    if(hasUnknownMod){
+     const catResp=await fetch('catalog',{cache:'no-cache'});
+     if(catResp.ok){catalog=await catResp.json();}
+    }
    }
    const active=new Set((project.objects||[]).map(o=>o.src));
    for(const [src,img] of images)if(src.startsWith('media:')&&!active.has(src)){if(img.tagName==='VIDEO'){img.pause();img.removeAttribute('src');img.load()}images.delete(src)}

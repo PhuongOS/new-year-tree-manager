@@ -71,12 +71,315 @@ pub fn enforce_cap(project:&mut Value,cap:u32)->bool{
     }
     trimmed
 }
-pub fn defaults()->Value{json!({"enabled":true,"mode":"group","max":50,"showHangPoints":true,"names":true,"avatars":true,"auto":true,"tier":true,
-    "ttl":60,"decay":true,"drop":false,"dropScale":55,"globalScale":100,"maxGiftSize":150,"minCoins":0,"userSlots":3,"shapePool":[],
-    "swing":true,"cord":65,"swingSpeed":100,"swingIntensity":100,
-    "fx100":true,"fx1000":true,"realCount":0,"realCoins":0,"testCount":0,"testCoins":0,"heartTotal":0,"heartTestTotal":0,
-    "heartMilestone":10000,"heartBurstDuration":15,"heartEffects":["snow","garland_sweep"],"heartEffectMode":"all",
-    "heartStormUntil":0,"heartStormFrom":0,"heartStormEffects":[],"heartStormSeq":0,"history":[]})}
+pub fn defaults()->Value{
+    let mut base = json!({"enabled":true,"mode":"group","max":50,"showHangPoints":true,"names":true,"avatars":true,"auto":true,"tier":true,
+        "ttl":60,"decay":true,"drop":false,"dropScale":55,"globalScale":100,"maxGiftSize":150,"minCoins":0,"userSlots":3,"shapePool":[],
+        "swing":true,"cord":65,"swingSpeed":100,"swingIntensity":100,
+        "fx100":true,"fx1000":true,"realCount":0,"realCoins":0,"testCount":0,"testCoins":0,"heartTotal":0,"heartTestTotal":0,
+        "heartMilestone":10000,"heartBurstDuration":15,"heartEffects":["snow","garland_sweep"],"heartEffectMode":"all",
+        "heartStormUntil":0,"heartStormFrom":0,"heartStormEffects":[],"heartStormSeq":0,"history":[]});
+    base["lionRules"] = json!([]);
+    base["lionRuntime"] = json!({});
+    base["lionSeq"] = json!(0);
+    base["lionRoundRobin"] = json!(0);
+    base
+}
+
+/// Duration in milliseconds of each Eteru V2 Lion Dance clip (matches `src/packs/lan/motion.js`).
+pub fn lion_clip_duration_ms(clip_id: u64) -> u64 {
+    match clip_id {
+        0 => 1000,  1 => 5000,  2 => 3000,  3 => 2100,  4 => 3000,
+        5 => 1800,  6 => 1760,  7 => 1860,  8 => 2480,  9 => 1550,
+        10 => 2770, 11 => 3750, 12 => 3700, 13 => 24000, 14 => 2230,
+        15 => 1340, 16 => 2450, 17 => 1840, 18 => 1980, 19 => 2060,
+        20 => 1740, 21 => 3150, 22 => 3000, 23 => 5500, 24 => 2500,
+        25 => 36000, 26 => 1860, 27 => 2480, 28 => 1840, 29 => 1980,
+        30 => 2060, 31 => 11000, 32 => 2230, 33 => 1740, 34 => 1980,
+        35 => 1980,
+        _ => 3000,
+    }
+}
+
+/// 1-click recommended Tet Lion Dance rules covering small/medium/big gifts + heart milestone.
+pub fn default_tet_lion_rules() -> Vec<Value> {
+    vec![
+        json!({
+            "id": "preset-small-gift",
+            "enabled": true,
+            "name": "Quà nhỏ (1–99 xu) → Gật kép",
+            "priority": 10,
+            "trigger": { "type": "gift_coins", "giftIds": [], "minCoins": 1, "maxCoins": 99, "minCombo": 1, "keyword": "" },
+            "target": { "mode": "round_robin", "lionIds": [] },
+            "action": { "clip": 15, "repeat": 1, "speedOverride": null, "coupletOverride": { "enabled": false, "line1": "", "line2": "", "holdSeconds": 4.0 } },
+            "policy": { "interrupt": "drop_if_busy", "cooldownMs": 2000, "returnToIdle": true }
+        }),
+        json!({
+            "id": "preset-mid-gift",
+            "enabled": true,
+            "name": "Quà vừa (100–999 xu) → Múa ba nhịp",
+            "priority": 45,
+            "trigger": { "type": "gift_coins", "giftIds": [], "minCoins": 100, "maxCoins": 999, "minCombo": 1, "keyword": "" },
+            "target": { "mode": "all", "lionIds": [] },
+            "action": { "clip": 21, "repeat": 1, "speedOverride": null, "coupletOverride": { "enabled": false, "line1": "", "line2": "", "holdSeconds": 4.0 } },
+            "policy": { "interrupt": "higher_priority", "cooldownMs": 3000, "returnToIdle": true }
+        }),
+        json!({
+            "id": "preset-vip-gift",
+            "enabled": true,
+            "name": "Quà lớn (≥ 1.000 xu) → Chúc Tết + Mở câu đối cảm ơn",
+            "priority": 85,
+            "trigger": { "type": "gift_coins", "giftIds": [], "minCoins": 1000, "maxCoins": 0, "minCombo": 1, "keyword": "" },
+            "target": { "mode": "all", "lionIds": [] },
+            "action": {
+                "clip": 31,
+                "repeat": 1,
+                "speedOverride": null,
+                "coupletOverride": {
+                    "enabled": true,
+                    "line1": "CẢM ƠN\n{sender}",
+                    "line2": "TẶNG {gift}\n×{qty}",
+                    "holdSeconds": 5.0
+                }
+            },
+            "policy": { "interrupt": "higher_priority", "cooldownMs": 2000, "returnToIdle": true }
+        }),
+        json!({
+            "id": "preset-heart-milestone",
+            "enabled": true,
+            "name": "Đạt mốc Tim → Đại náo ngày Tết (36 giây)",
+            "priority": 95,
+            "trigger": { "type": "heart_milestone", "giftIds": [], "minCoins": 0, "maxCoins": 0, "minCombo": 1, "keyword": "" },
+            "target": { "mode": "all", "lionIds": [] },
+            "action": {
+                "clip": 25,
+                "repeat": 1,
+                "speedOverride": null,
+                "coupletOverride": {
+                    "enabled": true,
+                    "line1": "ĐẠT MỐC TIM\n{hearts}",
+                    "line2": "CHÚC MỪNG\nNĂM MỚI",
+                    "holdSeconds": 5.0
+                }
+            },
+            "policy": { "interrupt": "higher_priority", "cooldownMs": 5000, "returnToIdle": true }
+        }),
+    ]
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LionEventContext {
+    pub event_type: String,
+    pub gift_id: String,
+    pub gift_name: String,
+    pub coins: u64,
+    pub qty: u64,
+    pub combo: u64,
+    pub hearts: u64,
+    pub sender: String,
+    pub chat_text: String,
+}
+
+pub fn expand_couplet_template(tpl: &str, ctx: &LionEventContext) -> String {
+    let sender = if ctx.sender.trim().is_empty() { "KHÁN GIẢ" } else { ctx.sender.trim() };
+    let gift = if ctx.gift_name.trim().is_empty() { "QUÀ LIVE" } else { ctx.gift_name.trim() };
+    let replaced = tpl
+        .replace("{sender}", sender)
+        .replace("{gift}", gift)
+        .replace("{qty}", &ctx.qty.max(1).to_string())
+        .replace("{coins}", &ctx.coins.to_string())
+        .replace("{hearts}", &ctx.hearts.to_string());
+    replaced.chars().take(88).collect()
+}
+
+pub fn clear_lion_runtime(project: &mut Value) {
+    ensure(project);
+    project["live"]["lionRuntime"] = json!({});
+}
+
+fn rule_matches(rule: &Value, ctx: &LionEventContext) -> bool {
+    if rule["enabled"] == false {
+        return false;
+    }
+    let trig = &rule["trigger"];
+    match trig["type"].as_str().unwrap_or("") {
+        "gift_any" => ctx.event_type == "gift",
+        "gift_id" => {
+            if ctx.event_type != "gift" {
+                return false;
+            }
+            let Some(ids) = trig["giftIds"].as_array() else { return false };
+            if ids.is_empty() {
+                return false;
+            }
+            let gname_low = ctx.gift_name.to_lowercase();
+            ids.iter().any(|v| {
+                if let Some(s) = v.as_str() {
+                    let s = s.trim();
+                    !s.is_empty() && (s == ctx.gift_id || gname_low.contains(&s.to_lowercase()))
+                } else if let Some(n) = v.as_u64() {
+                    n.to_string() == ctx.gift_id
+                } else {
+                    false
+                }
+            })
+        }
+        "gift_coins" => {
+            if ctx.event_type != "gift" {
+                return false;
+            }
+            let min_c = count(trig, &["minCoins"], 0);
+            let max_c = count(trig, &["maxCoins"], 0);
+            ctx.coins >= min_c && (max_c == 0 || ctx.coins <= max_c)
+        }
+        "gift_combo" => {
+            if ctx.event_type != "gift" {
+                return false;
+            }
+            let min_combo = count(trig, &["minCombo"], 2).max(1);
+            ctx.combo >= min_combo
+        }
+        "heart_milestone" => ctx.event_type == "heart_milestone",
+        "follow" => ctx.event_type == "follow",
+        "share" => ctx.event_type == "share",
+        "chat_keyword" => {
+            if ctx.event_type != "chat" {
+                return false;
+            }
+            let kw = trig["keyword"].as_str().unwrap_or("").trim();
+            !kw.is_empty() && ctx.chat_text.to_lowercase().contains(&kw.to_lowercase())
+        }
+        _ => false,
+    }
+}
+
+fn resolve_target_lions(project: &mut Value, target: &Value) -> Vec<u64> {
+    let visible: Vec<u64> = project["objects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|o| o["type"] == "lion3d" && o["hidden"] != true)
+        .filter_map(|o| o["id"].as_u64())
+        .collect();
+    if visible.is_empty() {
+        return Vec::new();
+    }
+    match target["mode"].as_str().unwrap_or("all") {
+        "specific" => {
+            let wanted: HashSet<u64> = target["lionIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+                .collect();
+            visible.into_iter().filter(|id| wanted.contains(id)).collect()
+        }
+        "round_robin" => {
+            let cursor = count(&project["live"], &["lionRoundRobin"], 0) as usize;
+            let chosen = visible[cursor % visible.len()];
+            project["live"]["lionRoundRobin"] = json!((cursor + 1) as u64);
+            vec![chosen]
+        }
+        _ => visible,
+    }
+}
+
+fn build_lion_command(rule: &Value, ctx: &LionEventContext, seq: u64, time: u64, immediate: bool) -> Value {
+    let action = &rule["action"];
+    let policy = &rule["policy"];
+    let clip = count(action, &["clip"], 25).min(35);
+    let repeat = count(action, &["repeat"], 1).clamp(1, 5);
+    let priority = count(rule, &["priority"], 50).clamp(1, 100);
+    let speed_override = action["speedOverride"]
+        .as_f64()
+        .filter(|s| s.is_finite() && *s > 0.05 && *s <= 2.5);
+    let base_dur = lion_clip_duration_ms(clip).saturating_mul(repeat);
+    let eff_dur = if let Some(spd) = speed_override {
+        ((base_dur as f64) / spd).round().max(400.0) as u64
+    } else {
+        base_dur
+    };
+    let mut cmd = json!({
+        "seq": seq,
+        "ruleId": rule["id"].as_str().unwrap_or(""),
+        "clip": clip,
+        "repeat": repeat,
+        "priority": priority,
+        "startedAt": time,
+        "durationMs": eff_dur,
+        "endsAt": time.saturating_add(eff_dur),
+        "returnToIdle": policy["returnToIdle"] != false,
+        "immediate": immediate,
+    });
+    if let Some(spd) = speed_override {
+        cmd["speedOverride"] = json!(spd);
+    }
+    let cp = &action["coupletOverride"];
+    if cp["enabled"] == true {
+        let l1 = expand_couplet_template(cp["line1"].as_str().unwrap_or(""), ctx);
+        let l2 = expand_couplet_template(cp["line2"].as_str().unwrap_or(""), ctx);
+        if !l1.trim().is_empty() {
+            cmd["coupletText"] = json!(l1);
+            cmd["coupletSecond"] = json!(l2);
+            if let Some(hold) = cp["holdSeconds"].as_f64().filter(|h| h.is_finite() && *h >= 1.0) {
+                cmd["coupletHoldSeconds"] = json!(hold.clamp(1.0, 15.0));
+            }
+        }
+    }
+    cmd
+}
+
+fn dispatch_to_lion(project: &mut Value, lion_id: u64, rule: &Value, ctx: &LionEventContext, time: u64) -> bool {
+    let key = lion_id.to_string();
+    let policy_mode = rule["policy"]["interrupt"].as_str().unwrap_or("higher_priority");
+    let new_priority = count(rule, &["priority"], 50).clamp(1, 100);
+
+    if !project["live"]["lionRuntime"].is_object() {
+        project["live"]["lionRuntime"] = json!({});
+    }
+
+    let (is_busy, current_priority) = match project["live"]["lionRuntime"].get(&key) {
+        Some(slot) if slot.is_object() => {
+            let ends_at = count(slot, &["endsAt"], 0);
+            let active = ends_at > time && count(slot, &["seq"], 0) > 0;
+            (active, count(slot, &["priority"], 0))
+        }
+        _ => (false, 0),
+    };
+
+    let should_start_now = !is_busy
+        || policy_mode == "immediate"
+        || (policy_mode == "higher_priority" && new_priority > current_priority);
+
+    if should_start_now {
+        let next_seq = count(&project["live"], &["lionSeq"], 0).saturating_add(1);
+        project["live"]["lionSeq"] = json!(next_seq);
+        let existing_queue = project["live"]["lionRuntime"]
+            .get(&key)
+            .and_then(|s| s["queue"].as_array().cloned())
+            .unwrap_or_default();
+        let mut cmd = build_lion_command(rule, ctx, next_seq, time, policy_mode == "immediate" && is_busy);
+        cmd["queue"] = json!(existing_queue);
+        project["live"]["lionRuntime"][key] = cmd;
+        true
+    } else if policy_mode == "drop_if_busy" {
+        false
+    } else {
+        // Enqueue (FIFO ordered by priority desc, capped at 8 pending actions per lion)
+        let queued_item = build_lion_command(rule, ctx, 0, time, false);
+        let slot = &mut project["live"]["lionRuntime"][key];
+        let mut queue = slot["queue"].as_array().cloned().unwrap_or_default();
+        if queue.len() >= 8 {
+            return false;
+        }
+        let insert_at = queue
+            .iter()
+            .position(|item| count(item, &["priority"], 0) < new_priority)
+            .unwrap_or(queue.len());
+        queue.insert(insert_at, queued_item);
+        slot["queue"] = json!(queue);
+        true
+    }
+}
 pub fn ensure(project:&mut Value){
     if !project["live"].is_object(){project["live"]=defaults();}
     for (key,value) in defaults().as_object().unwrap(){if project["live"].get(key).is_none(){project["live"][key]=value.clone();}}
@@ -181,9 +484,107 @@ pub fn constrain(project:&mut Value,region:&Region)->bool{
 }
 fn inside(p:Pos2,poly:&[Pos2])->bool{if poly.len()<3{return false}let mut yes=false;let mut j=poly.len()-1;for i in 0..poly.len(){let a=poly[i];let b=poly[j];if (a.y>p.y)!=(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x{yes=!yes}j=i;}yes}
 #[derive(Clone)]struct Combo{qty:u64,at:u64,ended:bool,key:String}
-#[derive(Default)]pub struct Engine{seen:HashSet<String>,seen_order:VecDeque<String>,combos:HashMap<String,Combo>,serial:u64,pub last:String,pub accepted:u64,pub ignored:u64}
+#[derive(Default)]pub struct Engine{seen:HashSet<String>,seen_order:VecDeque<String>,combos:HashMap<String,Combo>,lion_rule_last_at:HashMap<String,u64>,serial:u64,pub last:String,pub accepted:u64,pub ignored:u64}
 impl Engine{
     pub fn reset(&mut self){*self=Self::default();}
+    pub fn trigger_lion_rules(&mut self, project: &mut Value, ctx: &LionEventContext, time: u64) -> bool {
+        ensure(project);
+        let rules = project["live"]["lionRules"].as_array().cloned().unwrap_or_default();
+        if rules.is_empty() {
+            return false;
+        }
+        let mut indexed: Vec<(usize, Value)> = rules.into_iter().enumerate().collect();
+        indexed.sort_by(|a, b| {
+            count(&b.1, &["priority"], 50)
+                .cmp(&count(&a.1, &["priority"], 50))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let mut triggered_lions: HashSet<u64> = HashSet::new();
+        let mut any_changed = false;
+
+        for (_, rule) in indexed {
+            if !rule_matches(&rule, ctx) {
+                continue;
+            }
+            let rule_id = rule["id"].as_str().unwrap_or("").to_owned();
+            let cooldown = count(&rule["policy"], &["cooldownMs"], 0);
+            if cooldown > 0
+                && !rule_id.is_empty()
+                && let Some(&last_at) = self.lion_rule_last_at.get(&rule_id)
+                && time.saturating_sub(last_at) < cooldown
+            {
+                continue;
+            }
+            let targets = resolve_target_lions(project, &rule["target"]);
+            let fresh_targets: Vec<u64> = targets
+                .into_iter()
+                .filter(|id| !triggered_lions.contains(id))
+                .collect();
+            if fresh_targets.is_empty() {
+                continue;
+            }
+            let mut rule_fired = false;
+            for lion_id in fresh_targets {
+                if dispatch_to_lion(project, lion_id, &rule, ctx, time) {
+                    triggered_lions.insert(lion_id);
+                    rule_fired = true;
+                    any_changed = true;
+                }
+            }
+            if rule_fired && !rule_id.is_empty() {
+                self.lion_rule_last_at.insert(rule_id, time);
+            }
+        }
+        any_changed
+    }
+
+    pub fn test_lion_rule(&mut self, project: &mut Value, rule_id: &str, time: u64) -> bool {
+        ensure(project);
+        let Some(rule) = project["live"]["lionRules"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(rule_id)))
+            .cloned()
+        else {
+            return false;
+        };
+        let trig_type = rule["trigger"]["type"].as_str().unwrap_or("gift_any");
+        let hearts = count(&project["live"], &["heartTotal"], 0).max(10000);
+        let min_c = count(&rule["trigger"], &["minCoins"], 100).max(1);
+        let min_combo = count(&rule["trigger"], &["minCombo"], 5).max(1);
+        let ctx = LionEventContext {
+            event_type: match trig_type {
+                "heart_milestone" => "heart_milestone".into(),
+                "follow" => "follow".into(),
+                "share" => "share".into(),
+                "chat_keyword" => "chat".into(),
+                _ => "gift".into(),
+            },
+            gift_id: rule["trigger"]["giftIds"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
+                .unwrap_or_else(|| "5655".into()),
+            gift_name: "Quà VIP".into(),
+            coins: min_c,
+            qty: min_combo,
+            combo: min_combo,
+            hearts,
+            sender: "MINH ANH".into(),
+            chat_text: rule["trigger"]["keyword"].as_str().unwrap_or("chúc tết").into(),
+        };
+        let targets = resolve_target_lions(project, &rule["target"]);
+        let mut fired = false;
+        for lion_id in targets {
+            let mut forced_rule = rule.clone();
+            forced_rule["policy"]["interrupt"] = json!("immediate");
+            if dispatch_to_lion(project, lion_id, &forced_rule, &ctx, time) {
+                fired = true;
+            }
+        }
+        fired
+    }
+
     pub fn process(&mut self,project:&mut Value,event:&Event,catalog:&Value,region:&Region,time:u64,test:bool)->bool{
         self.process_with_entitlement(project,event,catalog,region,time,test,None,true)
     }
@@ -193,8 +594,24 @@ impl Engine{
         let d=event.payload.get("data").filter(|v|v.is_object()).unwrap_or(&event.payload);
         let kind=event.kind.trim_start_matches("tiktok.");
         if kind=="like"{return self.likes(project,d,time,test,heart_multi_fx)}
+        if matches!(kind, "chat" | "follow" | "share") {
+            let nick = {
+                let n = text(d, &["nickname", "nickName", "uniqueId", "username"]);
+                if n.is_empty() { "Khán giả".into() } else { n }
+            };
+            let ctx = LionEventContext {
+                event_type: kind.to_owned(),
+                sender: nick,
+                chat_text: text(d, &["comment", "content", "text"]),
+                hearts: count(&project["live"], &["heartTotal"], 0),
+                ..Default::default()
+            };
+            return self.trigger_lion_rules(project, &ctx, time);
+        }
         if kind!="gift"{return false}
-        if project["live"]["auto"]!=true{return false}
+        let auto_hang = project["live"]["auto"] == true;
+        let has_lion_rules = project["live"]["lionRules"].as_array().is_some_and(|a| !a.is_empty());
+        if !auto_hang && !has_lion_rules { return false }
         let gift=&d["gift"];let user=&d["user"];
         let gid={let a=text(d,&["giftId","gift_id"]);if a.is_empty(){text(gift,&["id","giftId"])}else{a}};
         let cat=catalog["gifts"].as_array().and_then(|rows|rows.iter().find(|g|text(g,&["id"])==gid));
@@ -226,6 +643,26 @@ impl Engine{
             self.seen_order.push_back(key);if self.seen_order.len()>2500{if let Some(old)=self.seen_order.pop_front(){self.seen.remove(&old);}}
         }
         let coins=unit.saturating_mul(effective);
+        // Evaluate Lion Dance event rules independently of whether gift ornament hanging is enabled
+        let lion_ctx = LionEventContext {
+            event_type: "gift".into(),
+            gift_id: gid.clone(),
+            gift_name: name.clone(),
+            coins,
+            qty: effective,
+            combo: qty,
+            hearts: count(&project["live"], &["heartTotal"], 0),
+            sender: nick.clone(),
+            chat_text: String::new(),
+        };
+        let lion_fired = self.trigger_lion_rules(project, &lion_ctx, time);
+        if !auto_hang {
+            if lion_fired {
+                self.last = format!("{}{} ×{effective} → Múa Lân", if test { "[THỬ] " } else { "" }, name);
+                self.accepted += 1;
+            }
+            return lion_fired;
+        }
         let cfg=project["live"].clone();let mode=cfg["mode"].as_str().unwrap_or("group");
         let key=match mode{"user"=>format!("{prefix}:{identity}"),"group"=>format!("{prefix}:{identity}:{gid}"),_=>if combo_object.is_empty(){format!("{prefix}:event:{}",self.serial)}else{combo_object}};
         let mut src=first_url(d,&["giftPictureUrl","giftImageUrl","gift_image","giftImage"]);if src.is_empty(){src=first_url(gift,&["image","imageUrl"]);}if src.is_empty(){src=cat.map(|c|first_url(c,&["src"])).unwrap_or_default()}
@@ -346,13 +783,43 @@ impl Engine{
         project["live"][key]=json!(next);let goal=count(&project["live"],&["heartMilestone"],10000).max(1);
         if next/goal>old/goal{
             trigger_heart_storm_with_entitlement(project,time,heart_multi_fx);
+            let ctx = LionEventContext {
+                event_type: "heart_milestone".into(),
+                hearts: next,
+                sender: text(d, &["nickname", "uniqueId"]),
+                ..Default::default()
+            };
+            self.trigger_lion_rules(project, &ctx, time);
         }
         self.last=format!("{}+{} tim",if test{"[THỬ] "}else{""},next-old);self.accepted+=1;true
     }
     pub fn age(&mut self,project:&mut Value,time:u64)->bool{
         ensure(project);let before=project["objects"].as_array().unwrap().len();let decay=project["live"]["decay"]==true;let drop=project["live"]["drop"]==true;
         project["objects"].as_array_mut().unwrap().retain(|o|!(o["live"]==true&&decay&&count(o,&["liveExpireAt"],0)>0&&time>=count(o,&["liveExpireAt"],0)&&!(drop&&count(o,&["liveDropAt"],0)>0&&time>=count(o,&["liveDropAt"],0))));
-        before!=project["objects"].as_array().unwrap().len()
+        let mut changed = before!=project["objects"].as_array().unwrap().len();
+
+        // Advance queued Lion Dance commands as active actions finish
+        if let Some(rt) = project["live"]["lionRuntime"].as_object().cloned() {
+            for (lion_key, slot) in rt {
+                let ends_at = count(&slot, &["endsAt"], 0);
+                if time >= ends_at
+                    && let Some(mut queue) = slot["queue"].as_array().cloned()
+                    && !queue.is_empty()
+                {
+                    let mut next_cmd = queue.remove(0);
+                    let next_seq = count(&project["live"], &["lionSeq"], 0).saturating_add(1);
+                    project["live"]["lionSeq"] = json!(next_seq);
+                    let dur = count(&next_cmd, &["durationMs"], 3000);
+                    next_cmd["seq"] = json!(next_seq);
+                    next_cmd["startedAt"] = json!(time);
+                    next_cmd["endsAt"] = json!(time.saturating_add(dur));
+                    next_cmd["queue"] = json!(queue);
+                    project["live"]["lionRuntime"][lion_key] = next_cmd;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
     pub fn clear(&mut self,project:&mut Value,test_only:bool){
         ensure(project);project["objects"].as_array_mut().unwrap().retain(|o|o["live"]!=true||(test_only&&o["test"]!=true));
@@ -361,6 +828,9 @@ impl Engine{
         if let Some(history)=project["live"]["history"].as_array_mut(){history.retain(|h|test_only&&h["test"]!=true);}
         for key in ["heartStormUntil","heartStormFrom","giftBurstUntil"]{project["live"][key]=json!(0);}
         project["live"]["heartStormEffects"]=json!([]);
+        if !test_only {
+            project["live"]["lionRuntime"] = json!({});
+        }
     }
 }
 #[allow(dead_code)]
@@ -422,14 +892,15 @@ pub fn visual(object:&Value,project:&Value,time:u64)->Option<Value>{
 }
 pub fn sanitized(project:&Value)->Value{
     let mut copy=project.clone();if let Some(objects)=copy["objects"].as_array_mut(){objects.retain(|o|o["live"]!=true);}
-    ensure(&mut copy);for key in ["realCount","realCoins","testCount","testCoins","heartTestTotal","heartStormUntil","heartStormFrom","heartStormSeq","giftBurstUntil"]{copy["live"][key]=json!(0);}
+    ensure(&mut copy);for key in ["realCount","realCoins","testCount","testCoins","heartTestTotal","heartStormUntil","heartStormFrom","heartStormSeq","giftBurstUntil","lionSeq","lionRoundRobin"]{copy["live"][key]=json!(0);}
     copy["live"]["heartStormEffects"]=json!([]);
+    copy["live"]["lionRuntime"]=json!({});
     copy["live"]["history"]=json!([]);copy
 }
 /// Editing history must never roll back events which arrived after the checkpoint.
 pub fn preserve_session(next:&mut Value,current:&Value){
     ensure(next);
-    for key in ["realCount","realCoins","testCount","testCoins","heartTotal","heartTestTotal","history","heartStormUntil","heartStormFrom","heartStormEffects","heartStormSeq","giftBurstUntil","giftBurstFrom"]{
+    for key in ["realCount","realCoins","testCount","testCoins","heartTotal","heartTestTotal","history","heartStormUntil","heartStormFrom","heartStormEffects","heartStormSeq","giftBurstUntil","giftBurstFrom","lionRuntime","lionSeq","lionRoundRobin"]{
         if let Some(value)=current["live"].get(key){next["live"][key]=value.clone();}
     }
     let objects=next["objects"].as_array_mut().unwrap();objects.retain(|o|o["live"]!=true);
@@ -657,5 +1128,96 @@ pub fn restore_preferences(project:&mut Value){let path=preference_path_for(crat
         let after_trim=p["objects"].as_array().unwrap().iter().filter(|o|o["live"]==true).count();
         assert_eq!(after_trim,10);
         assert!(p["objects"].as_array().unwrap().iter().any(|o|o["id"]==999));
+    }
+
+    #[test]
+    fn lion_rules_match_gifts_hearts_chat_priority_queue_round_robin_and_couplets() {
+        let (mut e, mut p, r) = setup();
+        p["objects"] = json!([
+            {"id": 10, "type": "lion3d", "name": "Lân 1", "hidden": false},
+            {"id": 20, "type": "lion3d", "name": "Lân 2", "hidden": false},
+            {"id": 30, "type": "lion3d", "name": "Lân Ẩn", "hidden": true}
+        ]);
+        p["live"]["lionRules"] = json!([
+            {
+                "id": "r-small",
+                "enabled": true,
+                "priority": 10,
+                "trigger": {"type": "gift_coins", "minCoins": 1, "maxCoins": 99},
+                "target": {"mode": "round_robin"},
+                "action": {"clip": 15, "repeat": 1},
+                "policy": {"interrupt": "queue", "cooldownMs": 0, "returnToIdle": true}
+            },
+            {
+                "id": "r-vip",
+                "enabled": true,
+                "priority": 90,
+                "trigger": {"type": "gift_coins", "minCoins": 500, "maxCoins": 0},
+                "target": {"mode": "all"},
+                "action": {
+                    "clip": 31,
+                    "repeat": 1,
+                    "coupletOverride": {
+                        "enabled": true,
+                        "line1": "CẢM ƠN\n{sender}",
+                        "line2": "TẶNG {gift}\n×{qty}",
+                        "holdSeconds": 5.0
+                    }
+                },
+                "policy": {"interrupt": "higher_priority", "cooldownMs": 0, "returnToIdle": true}
+            },
+            {
+                "id": "r-chat",
+                "enabled": true,
+                "priority": 40,
+                "trigger": {"type": "chat_keyword", "keyword": "múa lân"},
+                "target": {"mode": "specific", "lionIds": [20]},
+                "action": {"clip": 21, "repeat": 1},
+                "policy": {"interrupt": "queue", "cooldownMs": 5000, "returnToIdle": true}
+            }
+        ]);
+
+        // 1. Small gift -> round_robin hits lion 10 first, never hidden lion 30
+        let mut g1 = gift("u1", 1, 2, "m1");
+        g1.payload["data"]["diamondCount"] = json!(5); // 10 coins
+        assert!(send(&mut e, &mut p, &r, &g1, 1000));
+        assert_eq!(p["live"]["lionRuntime"]["10"]["clip"], 15);
+        assert!(p["live"]["lionRuntime"].get("20").is_none());
+        assert!(p["live"]["lionRuntime"].get("30").is_none());
+
+        // 2. Second small gift -> round_robin hits lion 20
+        let mut g2 = gift("u2", 1, 2, "m2");
+        g2.payload["data"]["diamondCount"] = json!(5);
+        assert!(send(&mut e, &mut p, &r, &g2, 1100));
+        assert_eq!(p["live"]["lionRuntime"]["20"]["clip"], 15);
+
+        // 3. VIP gift (1000 coins) -> preempts BOTH visible lions with priority 90 & dynamic couplet!
+        let mut g_vip = gift("vip", 99, 5, "m3");
+        g_vip.payload["data"]["diamondCount"] = json!(200);
+        g_vip.payload["data"]["nickname"] = json!("Minh Anh");
+        g_vip.payload["data"]["giftName"] = json!("Hoa Đào");
+        assert!(send(&mut e, &mut p, &r, &g_vip, 1200));
+        assert_eq!(p["live"]["lionRuntime"]["10"]["clip"], 31);
+        assert_eq!(p["live"]["lionRuntime"]["20"]["clip"], 31);
+        assert_eq!(p["live"]["lionRuntime"]["10"]["coupletText"], "CẢM ƠN\nMinh Anh");
+        assert_eq!(p["live"]["lionRuntime"]["10"]["coupletSecond"], "TẶNG Hoa Đào\n×5");
+
+        // 4. Chat keyword while lion 20 is busy with priority 90 -> enqueued (priority 40 < 90)
+        let chat_ev = Event {
+            kind: "tiktok.chat".into(),
+            payload: json!({"data": {"nickname": "Fan", "comment": "Cho xem MÚA LÂN đi!"}}),
+        };
+        assert!(send(&mut e, &mut p, &r, &chat_ev, 1500));
+        assert_eq!(p["live"]["lionRuntime"]["20"]["clip"], 31);
+        assert_eq!(p["live"]["lionRuntime"]["20"]["queue"].as_array().unwrap().len(), 1);
+        assert_eq!(p["live"]["lionRuntime"]["20"]["queue"][0]["clip"], 21);
+
+        // 5. Cooldown prevents immediate re-trigger of r-chat at t=2000 (< 5000ms)
+        assert!(!send(&mut e, &mut p, &r, &chat_ev, 2000));
+
+        // 6. When VIP clip finishes at t = 1200 + 11000 = 12200, age() automatically pops queued clip 21!
+        assert!(e.age(&mut p, 12250));
+        assert_eq!(p["live"]["lionRuntime"]["20"]["clip"], 21);
+        assert_eq!(p["live"]["lionRuntime"]["20"]["queue"].as_array().unwrap().len(), 0);
     }
 }

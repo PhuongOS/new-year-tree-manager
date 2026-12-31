@@ -100,12 +100,12 @@ const state = {
   ready: false,
   bootstrapped: false,
   rev: 0,
-  version: '2.1.0',
+  version: '2.2.0',
   activeSeason: 'noel',
   season: null,
   vaultSync: { phase: 'checking', activeSeason: null, assetVersion: '', percent: 0, downloaded: 0, total: 0, message: 'Đang kiểm tra cấu hình mùa từ GitHub…', source: 'github' },
-  update: { state: 'idle', currentVersion: '2.1.0', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
-  catalog: { trees: [], trees3d: [], stickers: [], banners: [], balls: [], gifts: [] },
+  update: { state: 'idle', currentVersion: '2.2.0', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
+  catalog: { trees: [], trees3d: [], actors3d: [], stickers: [], banners: [], balls: [], gifts: [] },
   catalogStatus: '',
   project: { name: 'Giáng sinh 2026', seasonId: 'noel', tree: 0, treeScale: 100, treeX: 0, treeY: 0, objects: [], fx: [], live: {} },
   outputBase: '',
@@ -116,9 +116,10 @@ const state = {
   tiktok: { connected: false, connecting: false, username: '', roomId: '', viewerCount: 0, status: 'Chưa kết nối', error: null, hasApiKey: false, hasSession: false, ttTargetIdc: 'useast5', signUrl: 'https://api.eulerstream.com', connectorVersion: '2.6.0', recentUsernames: [], counts: {}, recent: [], dropped: 0, accepted: 0, ignored: 0, last: '' },
   // UI-only state
   page: 'decor',        // 'decor' | 'live' | 'obs'
-  liveTab: 'overview',  // 'overview' | 'config' | 'history'
-  palette: 'trees',     // 'trees' | 'stickers' | 'banners' | 'balls' | 'gifts'
+  liveTab: 'overview',  // 'overview' | 'config' | 'lions' | 'history'
+  palette: 'trees',     // 'trees' | 'actors3d' | 'stickers' | 'banners' | 'balls' | 'gifts'
   treeSubTab: 'basic',  // 'basic' | '3d'
+  tree3dFilter: 'all',  // 'all' | 'dao' | 'mai' | 'custom'
   tetPalette: savedTetPalette, // '0' Đỏ Son | '1' Ngọc Bích | '2' Hoàng Kim
   assetPage: 0,
   onlyFav: false,
@@ -276,6 +277,12 @@ function objectVisualSrc(obj) {
 }
 
 function objectThumbSrc(obj) {
+  if (obj.type === 'lion3d') {
+    const actors = state.catalog?.actors3d || [];
+    const byIdMatch = obj.actorId ? actors.find(a => a.id === obj.actorId) : null;
+    const byPal = actors.find(a => a.defaults?.palette === num(obj.palette, 0));
+    return byIdMatch?.src || byPal?.src || actors[0]?.src || '';
+  }
   if (obj.type === 'ball' && obj.src) return obj.src;
   return objectVisualSrc(obj);
 }
@@ -290,12 +297,17 @@ function isTree3d() {
   return state.project?.treeMode === '3d' && !!activeTree3dItem();
 }
 
-function isLiveAttachedOn3dTree(raw, now) {
-  if (!isTree3d() || !raw?.live) return false;
-  const cfg = state.project.live || {};
-  const drop = cfg.drop === true && raw.liveDropAt > 0 && now >= raw.liveDropAt;
-  if (drop) return false;
-  return raw.treeAttached !== false;
+function visibleLions() {
+  return (state.project?.objects || []).filter(o => o.type === 'lion3d' && o.hidden !== true);
+}
+
+function needsStudio3dStage() {
+  return state.ready && ((isTree3d() && state.project.treeHidden !== true) || visibleLions().length > 0);
+}
+
+function is3dLayerEntry(entry) {
+  if (entry.key === 'tree') return isTree3d() && state.project.treeHidden !== true;
+  return entry.object?.type === 'lion3d' && entry.object?.hidden !== true;
 }
 
 function treeSrc() {
@@ -315,10 +327,58 @@ function treeName() {
   return item?.vi || item?.name || activeSeasonSpec().labels.treeLabel;
 }
 
-// --- Encrypted 3D Tree Lazy Loader & WebGL Runtime (season-isolated) ---
-let threeLoadPromise = null;
-const tree3dScriptPromises = new Map();
-const tree3dRuntime = { key: null, season: null, id: null, container: null, api: null, loadingKey: null };
+// --- Unified Single-WebGL2 3D Stage Loader & Runtime (Eteru V2 Trees + Multi-Lion + User .fgs3d) ---
+let stage3dRuntimePromise = null;
+const module3dPromises = new Map();
+let studioStage3d = null;
+let projectedAnchors3d = [];
+const stage3dPassPool = [];
+
+const LION_CLIP_LABELS_FALLBACK = [
+  [25, 'Đại náo ngày Tết · 36 giây'], [31, 'Chúc Tết · 11 giây'], [13, 'Bài múa cũ · 24 giây'],
+  [14, 'Quét đầu trái → phải'], [32, 'Quét đầu phải → trái'], [15, 'Gật kép'],
+  [16, 'Hạ thấp, bật cao'], [17, 'Lướt nhanh sang trái'], [28, 'Lướt nhanh sang phải'],
+  [18, 'Lao chéo trái'], [29, 'Lao chéo phải'], [19, 'Quay trái 180°'], [30, 'Quay phải 180°'],
+  [20, 'Nhảy sang trái'], [33, 'Nhảy sang phải'], [21, 'Múa ba nhịp'],
+  [22, 'Đứng hai chân'], [23, 'Mở câu đối'], [24, 'Thu câu đối'], [34, 'Lùi chéo'],
+  [1, 'Chờ và chớp mắt'], [2, 'Cúi chào'], [3, 'Lắc đầu'], [4, 'Nhún múa'],
+  [5, 'Tiến lên'], [6, 'Lùi lại'], [7, 'Bước trái'], [26, 'Bước phải'],
+  [8, 'Quay trái 90°'], [27, 'Quay phải 90°'], [9, 'Bật thấp'], [10, 'Nhảy kép'],
+  [11, 'Dò xét'], [12, 'Múa kết'], [0, 'Đứng yên'],
+];
+
+const LION_PALETTES_FALLBACK = [
+  { index: 0, name: 'Đỏ son', primary: '#d11224', metal: '#ffbc32', middle: '#72061a', fur: '#fff2db' },
+  { index: 1, name: 'Hoàng kim', primary: '#ffbc12', metal: '#ffe496', middle: '#e77305', fur: '#fff6dc' },
+  { index: 2, name: 'Ngọc bích', primary: '#00a980', metal: '#ffd05f', middle: '#006761', fur: '#effff4' },
+  { index: 3, name: 'Bạch ngọc', primary: '#fffaf0', metal: '#fbb540', middle: '#abc5e3', fur: '#eff6ff' },
+  { index: 4, name: 'Hồng đào', primary: '#fe73a4', metal: '#ffce82', middle: '#ce2664', fur: '#fff2ed' },
+  { index: 5, name: 'Lam bảo', primary: '#205cd4', metal: '#e2f3ff', middle: '#142f91', fur: '#ebf5ff' },
+  { index: 6, name: 'Tím lan', primary: '#9045c9', metal: '#ffcd67', middle: '#571d95', fur: '#fff0fb' },
+  { index: 7, name: 'Huyền kim', primary: '#272635', metal: '#ffbd42', middle: '#7e1217', fur: '#ffefd1' },
+];
+
+const LION_GREETINGS_FALLBACK = [
+  'CHÚC MỪNG NĂM MỚI', 'AN KHANG THỊNH VƯỢNG', 'VẠN SỰ NHƯ Ý', 'TẤN TÀI TẤN LỘC', 'XUÂN SANG TÀI LỘC ĐẾN',
+];
+
+function getLionClipsList() {
+  const mod = window.__FGS_3D_V2__?.modules?.['lan-eteru-v4'];
+  if (mod && typeof mod.getClips === 'function') return mod.getClips();
+  return LION_CLIP_LABELS_FALLBACK.map(([id, label]) => ({ id, label }));
+}
+
+function getLionPalettesList() {
+  const mod = window.__FGS_3D_V2__?.modules?.['lan-eteru-v4'];
+  if (mod && typeof mod.getPalettes === 'function') return mod.getPalettes();
+  return LION_PALETTES_FALLBACK;
+}
+
+function getLionGreetingsList() {
+  const mod = window.__FGS_3D_V2__?.modules?.['lan-eteru-v4'];
+  if (mod && typeof mod.getGreetings === 'function') return mod.getGreetings();
+  return LION_GREETINGS_FALLBACK;
+}
 
 function loadExternalScript(url) {
   return new Promise((resolve, reject) => {
@@ -331,85 +391,55 @@ function loadExternalScript(url) {
   });
 }
 
-function ensureThree() {
-  if (window.THREE) return Promise.resolve(window.THREE);
-  if (!threeLoadPromise) {
-    threeLoadPromise = loadExternalScript('3d/three.min.js')
+function ensureStage3dRuntime() {
+  if (window.THREE && window.FGS3DStage) return Promise.resolve();
+  if (!stage3dRuntimePromise) {
+    stage3dRuntimePromise = loadExternalScript('3d/three.min.js')
       .then(() => {
-        if (!window.THREE) throw new Error('Thiếu thư viện WebGL 3D');
-        return window.THREE;
+        if (!window.THREE) throw new Error('Thiếu thư viện WebGL Three.js r187');
+        return loadExternalScript('3d/stage.js');
+      })
+      .then(() => {
+        if (!window.FGS3DStage) throw new Error('Thiếu bộ máy sân khấu 3D');
       })
       .catch(err => {
-        threeLoadPromise = null;
+        stage3dRuntimePromise = null;
         throw err;
       });
   }
-  return threeLoadPromise;
+  return stage3dRuntimePromise;
 }
 
-function lookupTree3dFactory(season, id) {
-  const reg = window.__FGS_TREE_FACTORIES__;
-  if (!reg) return null;
-  return reg[`${season}/${id}`] || (season === 'noel' ? reg[id] : null) || null;
-}
-
-function ensureTree3dFactory(season, id) {
-  const key = `${season}/${id}`;
-  const existing = lookupTree3dFactory(season, id);
-  if (existing) return ensureThree().then(() => existing);
-  if (!tree3dScriptPromises.has(key)) {
-    const url = '3d/tree/' + encodeURIComponent(season) + '/' + encodeURIComponent(id) + '.js';
-    const p = ensureThree()
+function ensure3dModule(modId) {
+  if (!modId) return Promise.resolve(null);
+  const loaded = window.__FGS_3D_V2__?.modules?.[modId];
+  if (loaded) return Promise.resolve(loaded);
+  if (!module3dPromises.has(modId)) {
+    const url = '3d/module/' + encodeURIComponent(modId) + '.js';
+    const p = ensureStage3dRuntime()
       .then(() => loadExternalScript(url))
       .then(() => {
-        const fn = lookupTree3dFactory(season, id);
-        if (typeof fn !== 'function') throw new Error('Không tìm thấy mô hình 3D: ' + id);
-        return fn;
+        const mod = window.__FGS_3D_V2__?.modules?.[modId];
+        if (!mod) throw new Error('Không nạp được mô-đun 3D: ' + modId);
+        return mod;
       })
       .catch(err => {
-        tree3dScriptPromises.delete(key);
+        module3dPromises.delete(modId);
         throw err;
       });
-    tree3dScriptPromises.set(key, p);
+    module3dPromises.set(modId, p);
   }
-  return tree3dScriptPromises.get(key);
+  return module3dPromises.get(modId);
 }
 
-function disposeTree3d() {
-  tree3dRuntime.loadingKey = null;
-  if (tree3dRuntime.api) {
-    try { tree3dRuntime.api.dispose(); } catch {}
-    tree3dRuntime.api = null;
+function disposeStudio3dStage() {
+  if (studioStage3d) {
+    try { studioStage3d.dispose(); } catch {}
+    studioStage3d = null;
   }
-  tree3dRuntime.key = null;
-  tree3dRuntime.season = null;
-  tree3dRuntime.id = null;
-  tree3dRuntime.container = null;
-}
-
-function syncTree3dLiveGifts(now = Date.now()) {
-  if (!tree3dRuntime.api || !isTree3d()) return;
-  const list = [];
-  const objs = state.project.objects || [];
-  let idx = 0;
-  for (const raw of objs) {
-    if (raw.hidden === true || !isLiveAttachedOn3dTree(raw, now)) continue;
-    const vis = liveVisual(raw, now);
-    if (!vis) continue;
-    const sender = state.project.live?.names === true ? `${(raw.sender || '').slice(0, 14)} ` : '';
-    const caption = `${sender}×${num(raw.liveQty, 1)}`;
-    const imgSrc = raw.src || objectVisualSrc(raw);
-    list.push({
-      id: raw.id,
-      imageUrl: resolveAssetUrl(imgSrc),
-      size: num(vis.size, num(raw.size, 94)),
-      hangIndex: Number.isInteger(raw.hangIndex) ? raw.hangIndex : idx,
-      updated: num(raw.updated, num(raw.born, 0)),
-      caption,
-    });
-    idx++;
-  }
-  tree3dRuntime.api.syncLiveGifts(list);
+  projectedAnchors3d = [];
+  for (const c of stage3dPassPool) c.remove();
+  stage3dPassPool.length = 0;
 }
 
 function heartFxList() {
@@ -427,7 +457,7 @@ function heartFxList() {
     },
     { id: 'star_twinkle', label: 'Bão sao lấp lánh', hint: 'Mưa sao 8 cánh lấp lánh quanh cây' },
     { id: 'star_crown', label: 'Bùng sáng ngôi sao đỉnh', hint: 'Hào quang và chùm tia sáng quanh đỉnh cây' },
-    { id: 'festive_spin', label: 'Xoay lung linh & gió nhẹ', hint: 'Tăng nhịp xoay cây 3D & sóng gió đung đưa quà' },
+    { id: 'festive_spin', label: 'Xoay lung linh & gió nhẹ', hint: 'Tăng nhịp lắc 3D & sóng gió đung đưa quà' },
   ];
 }
 
@@ -440,70 +470,66 @@ function activeHeartEffects(now = Date.now()) {
   return ['snow'];
 }
 
-function applyTree3dRuntimeSettings() {
-  if (!tree3dRuntime.api || !isTree3d()) return;
-  const opts = state.project.tree3dOptions || {};
-  tree3dRuntime.api.setOptions({
-    spinSpeed: num(opts.spinSpeed, 1),
-    wind: num(opts.wind, 1),
-    decorations: opts.decorations !== false,
-    paused: false,
-  });
-  const showHang = state.project.live?.showHangPoints !== false && !state.preview && !state.hand;
-  tree3dRuntime.api.setShowAnchors(showHang);
-  tree3dRuntime.api.setMaxAnchors(num(state.project.live?.max, 24));
-  tree3dRuntime.api.setCustomOffsets(state.project.hangPoints3d || {});
-  if (typeof tree3dRuntime.api.setMilestoneEffects === 'function') {
-    const live = state.project.live || {};
-    tree3dRuntime.api.setMilestoneEffects({
-      effects: activeHeartEffects(Date.now()),
-      startedAt: num(live.heartStormFrom, 0),
-      untilAt: num(live.heartStormUntil, 0),
-      seq: num(live.heartStormSeq, 0),
-    });
+function syncStudio3dStage(now = Date.now()) {
+  if (!needsStudio3dStage()) {
+    disposeStudio3dStage();
+    return false;
   }
-  syncTree3dLiveGifts();
-}
+  const treeItem = isTree3d() && state.project.treeHidden !== true ? activeTree3dItem() : null;
+  const lions = visibleLions();
+  const needed = new Set();
+  if (treeItem) needed.add(treeItem.moduleId || treeItem.id);
+  for (const l of lions) needed.add(l.moduleId || 'lan-eteru-v4');
 
-function syncTree3dRuntime(hostEl) {
-  if (!isTree3d() || state.project.treeHidden === true || !state.ready) {
-    disposeTree3d();
-    return;
+  if (!window.THREE || !window.FGS3DStage) {
+    ensureStage3dRuntime()
+      .then(() => Promise.all([...needed].map(m => ensure3dModule(m))))
+      .then(() => { renderSceneFrame(performance.now()); renderHangPoints(); renderProperties(); })
+      .catch(err => toast(err?.message || 'Lỗi nạp 3D WebGL'));
+    return false;
   }
-  const targetSeason = state.activeSeason || state.project.seasonId || 'noel';
-  const targetId = state.project.tree3dId;
-  const targetKey = `${targetSeason}/${targetId}`;
-  if (tree3dRuntime.key === targetKey && tree3dRuntime.api) {
-    if (tree3dRuntime.container !== hostEl && tree3dRuntime.api.canvas) {
-      hostEl.replaceChildren(tree3dRuntime.api.canvas);
-      tree3dRuntime.container = hostEl;
+
+  let missing = false;
+  for (const m of needed) {
+    if (!window.__FGS_3D_V2__?.modules?.[m]) {
+      missing = true;
+      ensure3dModule(m)
+        .then(() => { renderSceneFrame(performance.now()); renderHangPoints(); renderProperties(); })
+        .catch(err => toast(err?.message || 'Không tải được mô-đun 3D'));
     }
-    applyTree3dRuntimeSettings();
-    return;
   }
-  if (tree3dRuntime.loadingKey === targetKey) return;
-  disposeTree3d();
-  tree3dRuntime.loadingKey = targetKey;
-  ensureTree3dFactory(targetSeason, targetId).then(factory => {
-    if (tree3dRuntime.loadingKey !== targetKey) return;
-    const curSeason = state.activeSeason || state.project.seasonId || 'noel';
-    if (!isTree3d() || curSeason !== targetSeason || state.project.tree3dId !== targetId || state.project.treeHidden === true || !state.ready || !hostEl.isConnected) {
-      tree3dRuntime.loadingKey = null;
-      return;
-    }
-    hostEl.replaceChildren();
-    const api = factory(window.THREE, hostEl, { preserveDrawingBuffer: true, maxDpr: 1.5, maxFps: 60 });
-    tree3dRuntime.key = targetKey;
-    tree3dRuntime.season = targetSeason;
-    tree3dRuntime.id = targetId;
-    tree3dRuntime.container = hostEl;
-    tree3dRuntime.api = api;
-    tree3dRuntime.loadingKey = null;
-    applyTree3dRuntimeSettings();
-  }).catch(err => {
-    if (tree3dRuntime.loadingKey === targetKey) tree3dRuntime.loadingKey = null;
-    toast(err?.message || 'Không thể dựng cây 3D');
-  });
+
+  if (!studioStage3d) {
+    studioStage3d = window.FGS3DStage.createStage(window.THREE, { maxDpr: 1.5 });
+  }
+
+  if (treeItem && window.__FGS_3D_V2__?.modules?.[treeItem.moduleId || treeItem.id]) {
+    const live = state.project.live || {};
+    studioStage3d.syncTree({
+      key: `${state.activeSeason || 'tet'}/${treeItem.id}`,
+      moduleId: treeItem.moduleId || treeItem.id,
+      defaults: treeItem.defaults || {},
+      options: state.project.tree3dOptions || {},
+      transform: {
+        treeX: num(state.project.treeX, 0),
+        treeY: num(state.project.treeY, 0),
+        treeScale: num(state.project.treeScale, 100),
+        treeRot: num(state.project.treeRot, 0),
+      },
+      customOffsets: state.project.hangPoints3d || {},
+      milestone: {
+        effects: activeHeartEffects(now),
+        startedAt: num(live.heartStormFrom, 0),
+        untilAt: num(live.heartStormUntil, 0),
+        seq: num(live.heartStormSeq, 0),
+      },
+      hidden: false,
+    });
+  } else {
+    studioStage3d.syncTree(null);
+  }
+  studioStage3d.syncLions(lions, state.project.live?.lionRuntime || {}, now);
+  return !missing;
 }
 
 function selectedObject() {
@@ -594,7 +620,7 @@ function buildFilter(o, glowScale = 1) {
     (g > 0 ? ` drop-shadow(0 0 ${(g * glowScale).toFixed(2)}px ${glowColor})` : '');
 }
 
-function hanging(rest, result, time, reference, swing = true) {
+function hanging(rest, result, time, reference, swing = true, hookOverride = null) {
   const size = num(result.size, 94);
   const length = reference * (0.48 + clamp(num(rest.cord, 65), 0, 200) / 100);
   const base = num(rest.rot, 0) * Math.PI / 180;
@@ -616,8 +642,8 @@ function hanging(rest, result, time, reference, swing = true) {
     angle = clamp(sway + breeze + impulse, -0.62, 0.62);
   }
   const rotation = base + angle;
-  const hookX = num(rest.x, 360) + Math.sin(base) * length;
-  const hookY = num(rest.y, 680) - Math.cos(base) * length;
+  const hookX = hookOverride ? hookOverride.x : num(rest.x, 360) + Math.sin(base) * length;
+  const hookY = hookOverride ? hookOverride.y : num(rest.y, 680) - Math.cos(base) * length;
   const x = hookX - Math.sin(rotation) * length;
   const y = hookY + Math.cos(rotation) * length;
   Object.assign(result, {
@@ -633,7 +659,7 @@ function hanging(rest, result, time, reference, swing = true) {
   return result;
 }
 
-function liveVisual(o, time) {
+function liveVisual(o, time, fallback3dIdx = 0) {
   if (!o.live) {
     return o.anim === 10 && o.type !== 'media'
       ? hanging(o, { ...o }, time, num(o.size, 94), true)
@@ -644,7 +670,7 @@ function liveVisual(o, time) {
   const expiry = num(o.liveExpireAt, 0);
   const left = Math.max(0, expiry - time) / Math.max(1, num(o.liveTTL, 60000));
   if (cfg.decay === true && expiry > 0 && time >= expiry && !drop) return null;
-  const attached = o.treeAttached !== false && o.treeAnchor && typeof o.treeAnchor === 'object';
+  const attached = o.treeAttached !== false && ((o.treeAnchor && typeof o.treeAnchor === 'object') || isTree3d());
   if (!drop && attached && (state.project.treeHidden === true || o.attachmentUnavailable === true)) return null;
   const inherited = !drop && attached ? clamp(num(state.project.treeOpacity, 100), 0, 100) / 100 : 1;
   const global = clamp(num(cfg.globalScale, 100), 40, 200) / 100;
@@ -674,13 +700,19 @@ function liveVisual(o, time) {
     Object.assign(result, { size, x: floorX, y: Math.max(1201, floorY - bounce), rot: num(o.dropRotation, num(o.rot, 0)) });
   } else if (o.treeAttached !== false && (o.anim == null || o.anim === 10)) {
     const spinBoost = activeHeartEffects(time).includes('festive_spin');
+    let hookOverride = null;
+    if (isTree3d() && projectedAnchors3d.length > 0) {
+      const slot = Number.isInteger(o.hangIndex) ? o.hangIndex % projectedAnchors3d.length : fallback3dIdx % projectedAnchors3d.length;
+      hookOverride = projectedAnchors3d[slot];
+    }
     const rest = {
       ...o,
       cord: num(cfg.cord, 65),
       speed: num(cfg.swingSpeed, 100) + (spinBoost ? 45 : 0),
       intensity: num(cfg.swingIntensity, 100) + (spinBoost ? 40 : 0),
+      rot: hookOverride ? 0 : num(o.rot, 0),
     };
-    hanging(rest, result, time, Math.min(num(o.size, 94) * global, maxSize), cfg.swing !== false);
+    hanging(rest, result, time, Math.min(num(o.size, 94) * global, maxSize), cfg.swing !== false, hookOverride);
     const born = num(o.born, 0);
     if (o.liveFlyIn === true && born > 0 && time >= born && time - born < 550) {
       const p = clamp((time - born) / 550, 0, 1);
@@ -751,7 +783,8 @@ function applySnapshot(snap) {
     const prevSeason = state.project?.seasonId;
     state.project = snap.project;
     if (prevSeason && prevSeason !== state.project.seasonId) {
-      disposeTree3d();
+      disposeStudio3dStage();
+      module3dPromises.clear();
       state.assetPage = 0;
       state.treeSubTab = state.project.treeMode === '3d' ? '3d' : 'basic';
     } else if (state.project.treeMode === '3d' && prevMode !== '3d') {
@@ -924,13 +957,16 @@ function renderLibrary() {
   uploadBtn.classList.remove('is-pro-locked');
   uploadBtn.innerHTML = icon('image-plus') + 'Thêm ảnh';
 
+  const hasActors3d = (Array.isArray(state.catalog?.actors3d) && state.catalog.actors3d.length > 0) || isTetSeason();
   const cats = [
     ['trees', 'Cây'],
+    ...(hasActors3d ? [['actors3d', 'Lân 3D']] : []),
     ['stickers', 'Sticker'],
     ['banners', 'Banner'],
     ['balls', spec.labels.ornamentTab || 'Châu'],
     ['gifts', 'Quà'],
   ];
+  if (state.palette === 'actors3d' && !hasActors3d) state.palette = 'trees';
   const tabsEl = byId('tabs');
   tabsEl.replaceChildren();
   for (const [key, label] of cats) {
@@ -942,8 +978,8 @@ function renderLibrary() {
   }
 
   const has3dTrees = Array.isArray(state.catalog?.trees3d) && state.catalog.trees3d.length > 0;
-  if (!has3dTrees && state.treeSubTab === '3d') state.treeSubTab = 'basic';
-  const showTreeSub = state.palette === 'trees' && has3dTrees;
+  const showTreeSub = state.palette === 'trees' && (has3dTrees || isTetSeason());
+  if (!showTreeSub && state.treeSubTab === '3d') state.treeSubTab = 'basic';
   const subEl = byId('tree-subtabs');
   subEl.hidden = !showTreeSub;
   if (showTreeSub) {
@@ -954,20 +990,43 @@ function renderLibrary() {
   }
 
   const isGifts = state.palette === 'gifts';
-  const isTrees3d = state.palette === 'trees' && state.treeSubTab === '3d' && has3dTrees;
+  const isActors3d = state.palette === 'actors3d';
+  const isTrees3d = state.palette === 'trees' && state.treeSubTab === '3d' && showTreeSub;
+  const filterEl = byId('tree3d-filters');
+  if (filterEl) {
+    filterEl.hidden = !isTrees3d;
+    filterEl.querySelectorAll('button[data-tgrp]').forEach(b => {
+      b.classList.toggle('active', b.dataset.tgrp === state.tree3dFilter);
+    });
+  }
+  const import3dBtn = byId('import-3d');
+  if (import3dBtn) {
+    import3dBtn.hidden = !(isTrees3d || isActors3d);
+  }
   byId('gift-controls').hidden = !isGifts;
   byId('gift-sort').value = String(state.giftSort);
   byId('replace-gift').checked = state.replaceGift;
 
-  const rawItems = isTrees3d ? (state.catalog?.trees3d || []) : (state.catalog?.[state.palette] || []);
+  const rawItems = isTrees3d
+    ? (state.catalog?.trees3d || [])
+    : isActors3d
+    ? (state.catalog?.actors3d || [])
+    : (state.catalog?.[state.palette] || []);
   const q = normText(state.query);
   let rows = rawItems.map((item, index) => {
     const name = (item.vi && item.vi.length ? item.vi : item.name) || spec.labels.displayName;
     const src = item.src || '';
     const coins = num(item.coins, 0);
-    const favKey = `${isTrees3d ? 'trees3d' : state.palette}:${src || item.id || index}`;
-    return { index, item, name, src, coins, favKey, is3d: isTrees3d };
+    const favKey = `${isTrees3d ? 'trees3d' : isActors3d ? 'actors3d' : state.palette}:${src || item.id || index}`;
+    return { index, item, name, src, coins, favKey, is3d: isTrees3d, isActor3d: isActors3d };
   }).filter(r => {
+    if (isTrees3d && state.tree3dFilter !== 'all') {
+      if (state.tree3dFilter === 'custom') {
+        if (!r.item.userImported) return false;
+      } else if (r.item.group !== state.tree3dFilter) {
+        return false;
+      }
+    }
     if (state.onlyFav && !favorites.has(r.favKey)) return false;
     if (!q) return true;
     return normText(r.name).includes(q) || normText(r.item.name).includes(q) || normText(r.item.id).includes(q);
@@ -992,7 +1051,9 @@ function renderLibrary() {
   const grid = byId('grid');
   grid.replaceChildren();
   if (!rows.length) {
-    grid.innerHTML = '<span style="grid-column:1/-1;text-align:center;padding:18px 0;color:#bcb8d5">Không có tài nguyên phù hợp</span>';
+    grid.innerHTML = `<span style="grid-column:1/-1;text-align:center;padding:18px 0;color:#bcb8d5">${
+      isTrees3d || isActors3d ? 'Chưa có mẫu 3D phù hợp. Bấm “Import 3D” để nạp tệp .fgs3d hoặc .vfx.json.' : 'Không có tài nguyên phù hợp'
+    }</span>`;
     return;
   }
 
@@ -1003,6 +1064,7 @@ function renderLibrary() {
   for (const row of rows.slice(state.assetPage * perPage, state.assetPage * perPage + perPage)) {
     const isActive =
       (row.is3d && active3d && state.project.tree3dId === row.item.id) ||
+      (row.isActor3d && selObj?.type === 'lion3d' && selObj.actorId === row.item.id) ||
       (state.palette === 'trees' && !row.is3d && row.index === activeTreeIdx) ||
       (state.palette === 'stickers' && selObj?.type === 'sticker' && selObj.sticker === row.index) ||
       (state.palette === 'banners' && selObj?.type === 'banner' && selObj.banner === row.index) ||
@@ -1011,17 +1073,34 @@ function renderLibrary() {
 
     const card = document.createElement('button');
     card.className = 'card' + (isActive ? ' active' : '');
-    card.title = isGifts ? `${row.name} (${fmtNum(row.coins)} xu)` : row.name;
+    card.title = isGifts
+      ? `${row.name} (${fmtNum(row.coins)} xu)`
+      : row.isActor3d
+      ? `${row.name} · Bấm để thêm một Con Lân 3D mới vào sân khấu`
+      : row.name;
     const imgUrl = resolveAssetUrl(row.src);
-    const badge3dHtml = row.is3d ? '<span class="badge-3d">3D</span>' : '';
+    const badge3dHtml = (row.is3d || row.isActor3d) ? '<span class="badge-3d">3D</span>' : '';
+    const userBadge = row.item.userImported ? '<span class="badge-user">Tự thêm</span>' : '';
+    const delUserHtml = row.item.userImported
+      ? `<span class="user-del-btn" title="Xóa mô-đun 3D đã import" data-del-u3d="${esc(row.item.id)}">${icon('trash-2')}</span>`
+      : '';
     card.innerHTML =
+      delUserHtml +
       `<img draggable="false" loading="lazy" alt="">` +
       `<span>${esc(row.name)}</span>` +
       badge3dHtml +
+      userBadge +
       (isGifts ? `<span class="coin-tag">${fmtNum(row.coins)} xu</span>` : '') +
       `<i title="Yêu thích" class="${favorites.has(row.favKey) ? 'liked' : ''}">${icon('heart')}</i>` +
       (isActive ? `<div class="tick">${icon('check')}</div>` : '');
     if (imgUrl) card.querySelector('img').src = imgUrl;
+    const delBtn = card.querySelector('[data-del-u3d]');
+    if (delBtn) {
+      delBtn.onclick = e => {
+        e.stopPropagation();
+        runCmd('deleteUser3dModule', { id: row.item.id });
+      };
+    }
     card.querySelector('i').onclick = e => {
       e.stopPropagation();
       if (favorites.has(row.favKey)) favorites.delete(row.favKey);
@@ -1043,6 +1122,10 @@ function onChooseAsset(row) {
     } else {
       runCmd('setTree', { index: row.index });
     }
+    return;
+  }
+  if (row.isActor3d) {
+    runCmd('addLion3d', { actorId: row.item.id });
     return;
   }
   const selObj = selectedObject();
@@ -1164,55 +1247,160 @@ function drawCord(hook, opacity) {
   cordCtx.restore();
 }
 
+function getPassCanvas(passIdx) {
+  while (stage3dPassPool.length <= passIdx) {
+    const c = document.createElement('canvas');
+    c.className = 'stage3d-pass';
+    c.width = 720;
+    c.height = 1280;
+    stage3dPassPool.push(c);
+  }
+  return stage3dPassPool[passIdx];
+}
+
 function renderSceneFrame(ms) {
   const now = Date.now();
   const scale = boardScale();
   cordCtx.clearRect(0, 0, 720, 1280);
 
+  // Advance Unified Single-WebGL2 3D Stage (Tree + up to 6 Lions on ONE WebGL context!)
+  if (needsStudio3dStage()) {
+    syncStudio3dStage(now);
+    if (studioStage3d && studioStage3d.hasActiveContent()) {
+      studioStage3d.step(ms);
+      projectedAnchors3d = isTree3d() ? studioStage3d.getProjectedAnchors(num(state.project.live?.max, 50)) : [];
+      // Update live Lion cue & progress bar in Inspector without re-rendering whole DOM
+      const selObj = selectedObject();
+      if (selObj?.type === 'lion3d') {
+        const st = studioStage3d.getLionState(selObj.id);
+        const cueEl = byId('lion-cue-text');
+        const progEl = byId('lion-cue-prog');
+        if (st && cueEl) cueEl.textContent = st.cue;
+        if (st && progEl) progEl.value = clamp(st.progress, 0, 1);
+      }
+      // Keep 3D hang dots synced to live wind-swaying branch tips
+      if (isTree3d() && hangLayerEl.childElementCount === projectedAnchors3d.length && projectedAnchors3d.length > 0 && activeDrag?.type !== 'hang3d') {
+        for (let k = 0; k < projectedAnchors3d.length; k++) {
+          const dot = hangLayerEl.children[k];
+          if (dot) {
+            dot.style.left = (projectedAnchors3d[k].x / 720 * 100) + '%';
+            dot.style.top = (projectedAnchors3d[k].y / 1280 * 100) + '%';
+          }
+        }
+      }
+    }
+  } else {
+    disposeStudio3dStage();
+  }
+
   const entries = layerOrderEntries();
   const aliveKeys = new Set();
   const orderedEls = [];
+  let passIdx = 0;
+  let live3dIdx = 0;
 
-  for (const entry of entries) {
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+
+    // Batch contiguous 3D layers (3D Tree + adjacent visible Lions) into ONE shared Z-buffered pass!
+    if (is3dLayerEntry(entry)) {
+      let includeTree = false;
+      const lionIds = new Set();
+      const batchEntries = [];
+      let j = i;
+      while (j < entries.length && is3dLayerEntry(entries[j])) {
+        batchEntries.push(entries[j]);
+        if (entries[j].key === 'tree') includeTree = true;
+        else if (entries[j].object?.id != null) lionIds.add(entries[j].object.id);
+        j++;
+      }
+      i = j - 1;
+
+      if (studioStage3d && studioStage3d.hasActiveContent()) {
+        const glCanvas = studioStage3d.renderPass(includeTree, lionIds);
+        const passCanvas = getPassCanvas(passIdx++);
+        const pCtx = passCanvas.getContext('2d');
+        pCtx.clearRect(0, 0, 720, 1280);
+        pCtx.save();
+        if (includeTree) {
+          pCtx.globalAlpha = clamp(num(state.project.treeOpacity, 100), 0, 100) / 100;
+          const tfFilter = buildFilter(state.project.treeFilter, scale);
+          if (tfFilter && tfFilter !== 'none') pCtx.filter = tfFilter;
+        }
+        pCtx.drawImage(glCanvas, 0, 0, 720, 1280);
+        pCtx.restore();
+        orderedEls.push(passCanvas);
+      }
+
+      // Mount transparent interactive hit/selection overlays for Tree 3D & each Lion 3D in this batch
+      for (const bEntry of batchEntries) {
+        if (bEntry.key === 'tree') {
+          const tf = treeTransform();
+          if (!tf) continue;
+          aliveKeys.add('tree');
+          const el = ensureLayerEl('tree', false);
+          const img = el.querySelector(':scope > .main-media');
+          img.hidden = true;
+          img.style.display = 'none';
+          const locked = state.project.treeLocked === true;
+          const selected = state.selected === 'tree' && !state.preview && !state.hand;
+          el.classList.remove('is-lion3d');
+          el.classList.toggle('selected', selected);
+          el.style.pointerEvents = (state.preview || state.hand) ? 'none' : 'auto';
+          el.style.cursor = locked ? 'default' : 'move';
+          el.style.left = (tf.cx / 720 * 100) + '%';
+          el.style.top = (tf.cy / 1280 * 100) + '%';
+          el.style.width = (tf.w / 720 * 100) + '%';
+          el.style.height = (tf.h / 1280 * 100) + '%';
+          el.style.transform = `translate(-50%,-50%) rotate(${tf.rotDeg}deg)`;
+          syncHandles(el, selected && !locked);
+          orderedEls.push(el);
+        } else {
+          const lion = bEntry.object;
+          const box = studioStage3d ? studioStage3d.getLionScreenBox(lion.id) : { x: 360, y: 760, w: 180, h: 220 };
+          if (!box) continue;
+          aliveKeys.add(bEntry.key);
+          const el = ensureLayerEl(bEntry.key, false);
+          const img = el.querySelector(':scope > .main-media');
+          img.hidden = true;
+          img.style.display = 'none';
+          const locked = lion.locked === true;
+          const selected = state.selected === bEntry.key && !state.preview && !state.hand;
+          el.classList.add('is-lion3d');
+          el.classList.toggle('selected', selected);
+          el.style.pointerEvents = (state.preview || state.hand) ? 'none' : 'auto';
+          el.style.cursor = locked ? 'default' : 'move';
+          el.style.left = (box.x / 720 * 100) + '%';
+          el.style.top = (box.y / 1280 * 100) + '%';
+          el.style.width = (box.w / 720 * 100) + '%';
+          el.style.height = (box.h / 1280 * 100) + '%';
+          el.style.transform = 'translate(-50%,-50%)';
+          syncHandles(el, false);
+          orderedEls.push(el);
+        }
+      }
+      continue;
+    }
+
     if (entry.key === 'tree') {
       const hidden = state.project.treeHidden === true;
-      const mode3d = isTree3d();
       const src = treeSrc();
       const tf = treeTransform();
-      if (hidden || (!mode3d && !src) || !tf) {
-        disposeTree3d();
-        continue;
-      }
+      if (hidden || !src || !tf) continue;
       aliveKeys.add('tree');
       const el = ensureLayerEl('tree', false);
       const img = el.querySelector(':scope > .main-media');
       const opacity = clamp(num(state.project.treeOpacity, 100), 0, 100) / 100;
       const filter = buildFilter(state.project.treeFilter, scale);
-      let host3d = el.querySelector(':scope > .tree3d-host');
-      if (mode3d) {
-        img.hidden = true;
-        img.style.display = 'none';
-        if (!host3d) {
-          host3d = document.createElement('div');
-          host3d.className = 'tree3d-host';
-          el.prepend(host3d);
-        }
-        host3d.hidden = false;
-        host3d.style.opacity = opacity;
-        host3d.style.filter = filter;
-        syncTree3dRuntime(host3d);
-      } else {
-        disposeTree3d();
-        if (host3d) host3d.remove();
-        img.hidden = false;
-        img.style.display = '';
-        const url = resolveAssetUrl(src);
-        if (img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
-        img.style.opacity = opacity;
-        img.style.filter = filter;
-      }
+      img.hidden = false;
+      img.style.display = '';
+      const url = resolveAssetUrl(src);
+      if (img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
+      img.style.opacity = opacity;
+      img.style.filter = filter;
       const locked = state.project.treeLocked === true;
       const selected = state.selected === 'tree' && !state.preview && !state.hand;
+      el.classList.remove('is-lion3d');
       el.classList.toggle('selected', selected);
       el.style.pointerEvents = (state.preview || state.hand) ? 'none' : 'auto';
       el.style.cursor = locked ? 'default' : 'move';
@@ -1227,9 +1415,8 @@ function renderSceneFrame(ms) {
     }
 
     const raw = entry.object;
-    if (raw.hidden === true || (raw.type === 'heartjar' && raw.enabled === false)) continue;
-    if (isLiveAttachedOn3dTree(raw, now)) continue;
-    const vis = liveVisual(raw, now);
+    if (raw.type === 'lion3d' || raw.hidden === true || (raw.type === 'heartjar' && raw.enabled === false)) continue;
+    const vis = liveVisual(raw, now, live3dIdx++);
     if (!vis) continue;
 
     const isVideo = raw.type === 'media' && raw.mediaKind === 'video';
@@ -1247,6 +1434,7 @@ function renderSceneFrame(ms) {
     const url = resolveAssetUrl(src);
     if (url) {
       main.hidden = false;
+      main.style.display = '';
       if (main.dataset.src !== url) {
         main.dataset.src = url;
         main.src = url;
@@ -1302,6 +1490,7 @@ function renderSceneFrame(ms) {
 
     const locked = raw.locked === true;
     const selected = state.selected === entry.key && !state.preview && !state.hand;
+    el.classList.remove('is-lion3d');
     el.classList.toggle('selected', selected);
     el.style.pointerEvents = (state.preview || state.hand) ? 'none' : 'auto';
     el.style.cursor = locked ? 'default' : 'move';
@@ -1314,6 +1503,11 @@ function renderSceneFrame(ms) {
     main.style.filter = buildFilter(vis, scale);
     syncHandles(el, selected && !locked);
     orderedEls.push(el);
+  }
+
+  // Remove unused pooled 3D pass canvases
+  for (let k = passIdx; k < stage3dPassPool.length; k++) {
+    stage3dPassPool[k].remove();
   }
 
   // Remove stale DOM nodes (and cleanly pause removed videos)
@@ -1512,20 +1706,50 @@ function drawParticles(ms) {
 function renderHangPoints() {
   hangLayerEl.replaceChildren();
   const show = state.project.treeHidden !== true && state.project.live?.showHangPoints !== false && !state.preview && !state.hand;
-  if (isTree3d()) {
-    if (tree3dRuntime.api) tree3dRuntime.api.setShowAnchors(show);
-    return;
-  }
   if (!show) return;
-  const tf = treeTransform();
-  const pts = state.project.hangPoints;
-  if (!tf || !Array.isArray(pts) || !pts.length) return;
 
   const used = new Set(
     (state.project.objects || [])
       .filter(o => o.live === true && o.treeAttached !== false && Number.isInteger(o.hangIndex))
       .map(o => o.hangIndex)
   );
+
+  // Automatic wind-locked 3D anchors (projected onto 720x1280 stage, draggable in 3D!)
+  if (isTree3d()) {
+    if (!projectedAnchors3d.length) return;
+    projectedAnchors3d.forEach(anchor => {
+      const dot = document.createElement('div');
+      dot.className = 'hang-dot' + (used.has(anchor.slot) ? ' used' : '');
+      dot.style.left = (anchor.x / 720 * 100) + '%';
+      dot.style.top = (anchor.y / 1280 * 100) + '%';
+      dot.title = `Điểm bám 3D #${anchor.slot + 1} · Kéo để tinh chỉnh theo cành cây`;
+      dot.onpointerdown = e => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        const rect = board.getBoundingClientRect();
+        const k = 720 / rect.width;
+        const startPtr = [(e.clientX - rect.left) * k, (e.clientY - rect.top) * k];
+        const prevOff = state.project.hangPoints3d?.[String(anchor.slot)] || { dx: 0, dy: 0, dz: 0 };
+        dot.classList.add('dragging');
+        activeDrag = {
+          type: 'hang3d',
+          slot: anchor.slot,
+          dot,
+          startPtr,
+          startOff: { dx: num(prevOff.dx, 0), dy: num(prevOff.dy, 0), dz: num(prevOff.dz, 0) },
+          checkpointed: false,
+          lastSent: 0,
+        };
+        viewport.setPointerCapture(e.pointerId);
+      };
+      hangLayerEl.append(dot);
+    });
+    return;
+  }
+
+  const tf = treeTransform();
+  const pts = state.project.hangPoints;
+  if (!tf || !Array.isArray(pts) || !pts.length) return;
 
   pts.forEach((pt, idx) => {
     const u = num(pt.u, -1), v = num(pt.v, -1);
@@ -1553,13 +1777,14 @@ function renderHangPoints() {
   });
 }
 
-// 60fps animation loop for hanging physics & snow/star FX
+// 60fps animation loop for unified 3D stage (Trees + Multi-Lion), hanging physics & snow/star FX
 let lastAnimFrame = 0;
 let wasAnimating = false;
 function animTick(ms) {
   const p = state.project;
   const now = Date.now();
   const animating =
+    needsStudio3dStage() ||
     (Array.isArray(p.fx) && p.fx.some(id => id === 0 || id === 3)) ||
     num(p.live?.heartStormUntil, 0) > now ||
     num(p.live?.giftBurstUntil, 0) > now ||
@@ -1573,7 +1798,7 @@ function animTick(ms) {
 }
 requestAnimationFrame(animTick);
 
-// --- Canvas Pointer Gestures (Move, Fixed-Opposite-Corner Resize, Pan, Hang Drag) ---
+// --- Canvas Pointer Gestures (Move, Fixed-Opposite-Corner Resize, Pan, Hang Drag, 3D Lion Drag) ---
 let lastPatchTime = 0;
 
 function onLayerPointerDown(e) {
@@ -1619,6 +1844,17 @@ function onLayerPointerDown(e) {
       startCenter: [tf.cx, tf.cy],
       treeOffset: tf.offset,
       corners,
+      checkpointed: false,
+      changed: false,
+    };
+  } else if (obj?.type === 'lion3d') {
+    activeDrag = {
+      type: 'lion3d',
+      target: 'lion3d',
+      id: obj.id,
+      startPtr: [px, py],
+      startX3d: num(obj.x3d, 0),
+      startY3d: num(obj.y3d, 0),
       checkpointed: false,
       changed: false,
     };
@@ -1669,6 +1905,31 @@ viewport.addEventListener('pointermove', e => {
   const px = (e.clientX - rect.left) * k;
   const py = (e.clientY - rect.top) * k;
 
+  if (d.type === 'hang3d') {
+    if (!studioStage3d) return;
+    const delta = studioStage3d.screenDeltaToTreeLocalDelta(px - d.startPtr[0], py - d.startPtr[1]);
+    const nextOff = {
+      dx: +(d.startOff.dx + delta.dx).toFixed(3),
+      dy: +(d.startOff.dy + delta.dy).toFixed(3),
+      dz: +(d.startOff.dz + delta.dz).toFixed(3),
+    };
+    state.project.hangPoints3d = { ...(state.project.hangPoints3d || {}), [String(d.slot)]: nextOff };
+    renderSceneFrame(performance.now());
+    const proj = projectedAnchors3d.find(a => a.slot === d.slot);
+    if (proj && d.dot) {
+      d.dot.style.left = (proj.x / 720 * 100) + '%';
+      d.dot.style.top = (proj.y / 1280 * 100) + '%';
+    }
+    const now = performance.now();
+    if (now - d.lastSent >= 35) {
+      d.lastSent = now;
+      const cp = !d.checkpointed;
+      d.checkpointed = true;
+      call('moveHangPoint3d', { slot: d.slot, ...nextOff, checkpoint: cp }).catch(() => {});
+    }
+    return;
+  }
+
   if (d.type === 'hang') {
     const tf = treeTransform();
     if (!tf) return;
@@ -1680,6 +1941,26 @@ viewport.addEventListener('pointermove', e => {
       d.checkpointed = true;
       call('moveHangPoint', { index: d.index, u: uv.u, v: uv.v, checkpoint: cp })
         .then(applyGeometryPatch).catch(() => {});
+    }
+    return;
+  }
+
+  if (d.type === 'lion3d') {
+    const obj = (state.project.objects || []).find(o => o.id === d.id);
+    if (!obj || !studioStage3d) return;
+    const delta = studioStage3d.screenDeltaToLionDelta(px - d.startPtr[0], py - d.startPtr[1]);
+    obj.x3d = +clamp(d.startX3d + delta.dx3d, -3, 3).toFixed(2);
+    obj.y3d = +clamp(d.startY3d + delta.dy3d, -0.5, 2).toFixed(2);
+    d.changed = true;
+    byId('toast').textContent = `Lân X: ${obj.x3d} · Y: ${obj.y3d}`;
+    renderSceneFrame(performance.now());
+    syncLionPlaceInputs(obj);
+    const now = performance.now();
+    if (now - lastPatchTime >= 35) {
+      lastPatchTime = now;
+      const cp = !d.checkpointed;
+      d.checkpointed = true;
+      call('patchObject', { id: obj.id, checkpoint: cp, fields: { x3d: obj.x3d, y3d: obj.y3d } }).catch(() => {});
     }
     return;
   }
@@ -1762,8 +2043,12 @@ function releaseDrag() {
   board.classList.remove('gx', 'gy');
   byId('toast').textContent = '';
 
-  if (d.type === 'hang') {
+  if (d.type === 'hang' || d.type === 'hang3d') {
     d.dot?.classList.remove('dragging');
+    if (d.type === 'hang3d') {
+      const off = state.project.hangPoints3d?.[String(d.slot)];
+      if (off) call('moveHangPoint3d', { slot: d.slot, ...off, checkpoint: !d.checkpointed }).catch(() => {});
+    }
   } else if (d.changed) {
     const cp = !d.checkpointed;
     if (d.target === 'tree') {
@@ -1771,6 +2056,11 @@ function releaseDrag() {
         checkpoint: cp,
         fields: { treeX: state.project.treeX, treeY: state.project.treeY, treeScale: state.project.treeScale },
       }).then(applyGeometryPatch).catch(() => {});
+    } else if (d.target === 'lion3d') {
+      const obj = (state.project.objects || []).find(o => o.id === d.id);
+      if (obj) {
+        call('patchObject', { id: obj.id, checkpoint: cp, fields: { x3d: obj.x3d, y3d: obj.y3d } }).catch(() => {});
+      }
     } else if (d.target === 'object') {
       const obj = (state.project.objects || []).find(o => o.id === d.id);
       if (obj) {
@@ -1818,7 +2108,24 @@ const FX_FIELDS = [
 
 function currentFieldSpecs() {
   if (state.inspectorTab === 'fx') return FX_FIELDS;
-  return state.selected === 'tree' ? TREE_BASIC : OBJ_BASIC;
+  if (state.selected === 'tree') return TREE_BASIC;
+  const obj = selectedObject();
+  if (obj?.type === 'lion3d') return [];
+  return OBJ_BASIC;
+}
+
+function syncLionPlaceInputs(obj) {
+  if (!obj) return;
+  const map = { x3d: [-3, 3], z3d: [-2, 3], y3d: [-0.5, 2], scale3d: [0.12, 0.85], yawDeg: [-180, 180] };
+  for (const [k, [lo, hi]] of Object.entries(map)) {
+    const r = byId('lion-r-' + k);
+    const n = byId('lion-n-' + k);
+    if (!r || !n) continue;
+    const v = num(obj[k], 0);
+    r.value = v;
+    if (document.activeElement !== n) n.value = v;
+    r.style.setProperty('--v', (100 * (v - lo) / (hi - lo)) + '%');
+  }
 }
 
 function readFieldValue(key, def) {
@@ -1853,7 +2160,14 @@ function renderProperties() {
 
   byId('props').classList.toggle('active', state.inspectorTab === 'props');
   byId('fx').classList.toggle('active', state.inspectorTab === 'fx');
-  byId('panel-kind').textContent = state.inspectorTab === 'props' ? 'Biến đổi' : 'Hiệu ứng';
+  byId('panel-kind').textContent =
+    state.inspectorTab === 'fx'
+      ? 'Hiệu ứng'
+      : obj?.type === 'lion3d'
+      ? 'Múa lân 3D'
+      : isTree && isTree3d()
+      ? 'Cây 3D · Biến đổi'
+      : 'Biến đổi';
   byId('reset').disabled = off;
 
   const renameBtn = byId('rename');
@@ -1953,70 +2267,396 @@ function renderProperties() {
     }
   } else if (isTree && isTree3d() && !locked) {
     const opts = state.project.tree3dOptions || {};
-    const heading = document.createElement('div');
-    heading.className = 'ws-muted';
-    heading.style.marginTop = '4px';
-    heading.textContent = isTetSeason() ? 'Tùy chỉnh cây Tết 3D (đồng bộ OBS)' : 'Tùy chỉnh cây thông 3D (đồng bộ OBS)';
-    extra.append(heading);
+    const stats = studioStage3d?.getTreeStats?.();
+    const statText = stats
+      ? `${fmtNum(stats.tipCount)} nhánh · ${fmtNum(stats.flowerCount)} hoa · ${fmtNum(stats.budCount)} nụ`
+      : 'Tự động map điểm bám dọc cành 3D theo gió';
 
-    const add3dSlider = (fieldKey, label, defPct) => {
-      const curPct = Math.round(clamp(num(opts[fieldKey], defPct / 100) * 100, 0, 300));
+    const patch3d = (fields, checkpoint = false) => {
+      state.project.tree3dOptions = { ...(state.project.tree3dOptions || {}), ...fields };
+      syncStudio3dStage(Date.now());
+      renderSceneFrame(performance.now());
+      renderHangPoints();
+      call('patchTree3dOptions', { checkpoint, fields }).catch(() => {});
+    };
+
+    const addTreeSlider = (container, fieldKey, label, min, max, step, defVal, suffix = '', rebuildDelay = 0) => {
+      const cur = num(opts[fieldKey], defVal);
       const row = document.createElement('div');
       row.className = 'field';
-      row.innerHTML = `<span>${label}</span><input type="range" min="0" max="300" value="${curPct}"><div class="num"><input type="number" min="0" max="300" value="${curPct}">%</div>`;
+      row.innerHTML = `<span>${label}</span><input type="range" min="${min}" max="${max}" step="${step}" value="${cur}"><div class="num"><input type="number" min="${min}" max="${max}" step="${step}" value="${cur}">${suffix}</div>`;
       const [sr, sn] = row.querySelectorAll('input');
-      sr.style.setProperty('--v', (curPct / 3) + '%');
-      let started = false;
-      let lastSent = 0;
-      const setVal = (v, final) => {
-        const pct = clamp(Math.round(Number(v)), 0, 300);
-        const val = Math.round(pct) / 100;
-        const cp = !started;
-        started = !final;
-        sliderBusy = !final;
-        state.project.tree3dOptions = { spinSpeed: 1, wind: 1, decorations: true, ...(state.project.tree3dOptions || {}), [fieldKey]: val };
-        sr.value = sn.value = pct;
-        sr.style.setProperty('--v', (pct / 3) + '%');
-        applyTree3dRuntimeSettings();
-        const now = performance.now();
-        if (final || cp || now - lastSent >= 40) {
-          lastSent = now;
-          call('patchTree3dOptions', { checkpoint: cp, fields: { [fieldKey]: val } }).catch(() => {});
+      sr.style.setProperty('--v', (100 * (cur - min) / (max - min)) + '%');
+      let started = false, timer = 0, lastSent = 0;
+      const commit = (rawV, final) => {
+        const val = clamp(step >= 1 ? Math.round(Number(rawV)) : +Number(rawV).toFixed(2), min, max);
+        const cp = !started; started = !final; sliderBusy = !final;
+        sr.value = sn.value = val;
+        sr.style.setProperty('--v', (100 * (val - min) / (max - min)) + '%');
+        if (rebuildDelay > 0 && !final) {
+          clearTimeout(timer);
+          timer = setTimeout(() => patch3d({ [fieldKey]: val }, cp), rebuildDelay);
+        } else {
+          clearTimeout(timer);
+          const now = performance.now();
+          if (final || cp || now - lastSent >= 40) {
+            lastSent = now;
+            patch3d({ [fieldKey]: val }, cp);
+          }
         }
-        if (final && deferredPush) {
-          const next = deferredPush;
-          deferredPush = null;
-          applySnapshot(next);
-        }
+        if (final && deferredPush) { const nxt = deferredPush; deferredPush = null; applySnapshot(nxt); }
       };
-      sr.oninput = () => setVal(sr.value, false);
-      sr.onchange = () => setVal(sr.value, true);
-      sn.onchange = () => setVal(sn.value === '' ? defPct : sn.value, true);
-      sr.ondblclick = sn.ondblclick = () => setVal(defPct, true);
-      extra.append(row);
+      sr.oninput = () => commit(sr.value, false);
+      sr.onchange = () => commit(sr.value, true);
+      sn.onchange = () => commit(sn.value === '' ? defVal : sn.value, true);
+      sr.ondblclick = sn.ondblclick = () => commit(defVal, true);
+      container.append(row);
     };
-    add3dSlider('spinSpeed', 'Tốc độ xoay', 100);
-    add3dSlider('wind', 'Sức gió 3D', 100);
 
-    const decoOn = opts.decorations !== false;
-    const decoLbl = document.createElement('label');
-    decoLbl.className = 'prop-check';
-    decoLbl.innerHTML = `<span>${isTetSeason() ? 'Đèn lồng, lì xì &amp; đồ trang trí gốc' : 'Đèn &amp; châu gốc trên cây'}</span><input type="checkbox"${decoOn ? ' checked' : ''}>`;
-    decoLbl.querySelector('input').onchange = e => {
-      state.project.tree3dOptions = { spinSpeed: 1, wind: 1, decorations: true, ...(state.project.tree3dOptions || {}), decorations: e.target.checked };
-      applyTree3dRuntimeSettings();
-      runCmd('patchTree3dOptions', { checkpoint: true, fields: { decorations: e.target.checked } });
-    };
-    extra.append(decoLbl);
+    const secCanopy = document.createElement('details');
+    secCanopy.className = 'prop-sec';
+    secCanopy.open = true;
+    secCanopy.innerHTML = `<summary>Cành và hoa (Eteru V2)</summary><div class="prop-stats">${esc(statText)}</div>`;
+    const presetRow = document.createElement('div');
+    presetRow.className = 'prop-btn-row';
+    for (const [label, lv, fl] of [['Gốc', 0, 3870], ['Dày', 5, 8000], ['Rất dày', 8, 11000]]) {
+      const b = document.createElement('button');
+      b.textContent = label;
+      if (Math.round(num(opts.BranchGrowth, 5)) === lv && Math.round(num(opts.FlowerCount, 8000)) === fl) b.className = 'active';
+      b.onclick = () => {
+        patch3d({ BranchGrowth: lv, FlowerCount: fl }, true);
+        renderProperties();
+      };
+      presetRow.append(b);
+    }
+    secCanopy.append(presetRow);
+    addTreeSlider(secCanopy, 'BranchGrowth', 'Nhánh cuối', 0, 8, 1, 5, '', 140);
+    addTreeSlider(secCanopy, 'FlowerCount', 'Số bông hoa', 3870, 11000, 10, 8000, '', 160);
+    const bloomBtn = document.createElement('button');
+    bloomBtn.className = 'prop-cta';
+    bloomBtn.innerHTML = icon('sparkles') + 'Phát hiệu ứng Hoa nở';
+    bloomBtn.onclick = () => patch3d({ bloomSeq: num(opts.bloomSeq, 0) + 1 }, false);
+    secCanopy.append(bloomBtn);
+    extra.append(secCanopy);
 
-    const rstBtn = document.createElement('button');
-    rstBtn.className = 'prop-cta';
-    rstBtn.innerHTML = icon('refresh-cw') + 'Đặt lại điểm bám 3D';
-    rstBtn.onclick = () => {
-      if (tree3dRuntime.api) tree3dRuntime.api.resetAnchors();
+    const secWind = document.createElement('details');
+    secWind.className = 'prop-sec';
+    secWind.innerHTML = `<summary>Gió và cánh hoa rơi</summary>`;
+    for (const [k, label, def] of [['WindEnabled', 'Bật gió 3D', 1], ['PetalFallEnabled', 'Cánh hoa rơi 3D', 1]]) {
+      const on = num(opts[k], def) > 0;
+      const lbl = document.createElement('label');
+      lbl.className = 'prop-check';
+      lbl.innerHTML = `<span>${label}</span><input type="checkbox"${on ? ' checked' : ''}>`;
+      lbl.querySelector('input').onchange = e => patch3d({ [k]: e.target.checked ? 1 : 0 }, true);
+      secWind.append(lbl);
+    }
+    addTreeSlider(secWind, 'WindStrength', 'Cường độ gió', 0, 2, 0.05, 1);
+    addTreeSlider(secWind, 'WindDirection', 'Hướng gió', -180, 180, 1, 15, '°');
+    addTreeSlider(secWind, 'GustFrequency', 'Đợt gió / 24s', 0, 6, 1, 3);
+    addTreeSlider(secWind, 'PetalDensity', 'Số cánh rơi', 0, 64, 1, 18);
+    addTreeSlider(secWind, 'AnimationSpeed', 'Tốc độ', 0, 2, 0.05, 1);
+    extra.append(secWind);
+
+    const secView = document.createElement('details');
+    secView.className = 'prop-sec';
+    secView.innerHTML = `<summary>Góc nhìn 3D &amp; Điểm bám tự động</summary>`;
+    addTreeSlider(secView, 'viewYaw', 'Xoay ngang 3D', -180, 180, 1, 0, '°');
+    addTreeSlider(secView, 'viewPitch', 'Góc nghiêng 3D', -45, 60, 1, 7, '°');
+    addTreeSlider(secView, 'viewZoom', 'Phóng 3D', 0.55, 2.5, 0.05, 1, '×');
+    const viewBtns = document.createElement('div');
+    viewBtns.className = 'prop-btn-row';
+    const resetCam = document.createElement('button');
+    resetCam.textContent = 'Góc gốc';
+    resetCam.onclick = () => { patch3d({ viewYaw: 0, viewPitch: 7, viewZoom: 1 }, true); renderProperties(); };
+    const resetAnch = document.createElement('button');
+    resetAnch.innerHTML = icon('refresh-cw') + 'Tạo lại điểm bám';
+    resetAnch.onclick = () => {
+      studioStage3d?.rebuildAutoAnchors?.();
       runCmd('resetHangPoints3d');
     };
-    extra.append(rstBtn);
+    viewBtns.append(resetCam, resetAnch);
+    secView.append(viewBtns);
+    extra.append(secView);
+  } else if (obj?.type === 'lion3d' && !locked) {
+    // Full Dao-Mai-Lan-V4 Lion Dance Inspector (multi-instance independent!)
+    const patchLion = (fields, checkpoint = false) => {
+      Object.assign(obj, fields);
+      syncStudio3dStage(Date.now());
+      renderSceneFrame(performance.now());
+      call('patchObject', { id: obj.id, checkpoint, fields }).catch(() => {});
+    };
+    const triggerManual = (action, extraFields = {}) => {
+      const nextSeq = num(obj.manualSeq, 0) + 1;
+      patchLion({ ...extraFields, manualSeq: nextSeq, manualAction: action }, false);
+    };
+
+    const addLionSlider = (container, key, label, min, max, step, defVal, suffix = '', usePlaceId = false) => {
+      const cur = num(obj[key], defVal);
+      const row = document.createElement('div');
+      row.className = 'field';
+      row.innerHTML = `<span>${label}</span><input ${usePlaceId ? `id="lion-r-${key}"` : ''} type="range" min="${min}" max="${max}" step="${step}" value="${cur}"><div class="num"><input ${usePlaceId ? `id="lion-n-${key}"` : ''} type="number" min="${min}" max="${max}" step="${step}" value="${cur}">${suffix}</div>`;
+      const [sr, sn] = row.querySelectorAll('input');
+      sr.style.setProperty('--v', (100 * (cur - min) / (max - min)) + '%');
+      let started = false, lastSent = 0;
+      const decimals = step < 0.01 ? 3 : step < 1 ? 2 : 0;
+      const commit = (rawV, final) => {
+        const val = clamp(decimals ? +Number(rawV).toFixed(decimals) : Math.round(Number(rawV)), min, max);
+        const cp = !started; started = !final; sliderBusy = !final;
+        obj[key] = val;
+        sr.value = sn.value = val;
+        sr.style.setProperty('--v', (100 * (val - min) / (max - min)) + '%');
+        syncStudio3dStage(Date.now());
+        renderSceneFrame(performance.now());
+        const now = performance.now();
+        if (final || cp || now - lastSent >= 35) {
+          lastSent = now;
+          call('patchObject', { id: obj.id, checkpoint: cp, fields: { [key]: val } }).catch(() => {});
+        }
+        if (final && deferredPush) { const nxt = deferredPush; deferredPush = null; applySnapshot(nxt); }
+      };
+      sr.oninput = () => commit(sr.value, false);
+      sr.onchange = () => commit(sr.value, true);
+      sn.onchange = () => commit(sn.value === '' ? defVal : sn.value, true);
+      sr.ondblclick = sn.ondblclick = () => commit(defVal, true);
+      container.append(row);
+    };
+
+    // 1. Phối màu lân (8 palettes)
+    const dyeSec = document.createElement('div');
+    dyeSec.className = 'prop-sec';
+    dyeSec.style.borderTop = 'none';
+    dyeSec.style.marginTop = '0';
+    dyeSec.style.paddingTop = '0';
+    const palettes = getLionPalettesList();
+    const curPal = num(obj.palette, 0);
+    dyeSec.innerHTML = `<div class="ws-row"><span style="font-size:12px;font-weight:700">Phối màu lân</span><span class="ws-muted">${esc(palettes[curPal]?.name || '')}</span></div>`;
+    const dyeGrid = document.createElement('div');
+    dyeGrid.className = 'lion-dyes';
+    for (const p of palettes) {
+      const b = document.createElement('button');
+      b.className = 'lion-dye-btn' + (p.index === curPal ? ' active' : '');
+      b.innerHTML = `<i style="background:linear-gradient(135deg,${p.primary} 0 48%,${p.metal} 48% 60%,${p.middle} 60% 82%,${p.fur} 82%)"></i><span>${esc(p.name)}</span>`;
+      b.onclick = () => {
+        patchLion({ palette: p.index }, true);
+        renderProperties();
+        renderLayerList();
+      };
+      dyeGrid.append(b);
+    }
+    dyeSec.append(dyeGrid);
+    extra.append(dyeSec);
+
+    // 2. Động tác và bài múa (35 clips — exact match with user screenshot #1)
+    const actSec = document.createElement('details');
+    actSec.className = 'prop-sec';
+    actSec.open = true;
+    actSec.innerHTML = `<summary>Động tác và bài múa</summary>`;
+    const clips = getLionClipsList();
+    const clipSel = document.createElement('select');
+    clipSel.className = 'prop-select';
+    for (const c of clips) {
+      const opt = new Option(c.label, String(c.id));
+      if (c.id === num(obj.activeClip, 25)) opt.selected = true;
+      clipSel.add(opt);
+    }
+    clipSel.onchange = () => triggerManual('request', { activeClip: Number(clipSel.value) });
+    actSec.append(clipSel);
+
+    const cueRow = document.createElement('div');
+    cueRow.className = 'lion-cue-row';
+    cueRow.innerHTML = `<progress id="lion-cue-prog" max="1" value="0"></progress><span id="lion-cue-text">Sẵn sàng</span>`;
+    actSec.append(cueRow);
+
+    const actBtns1 = document.createElement('div');
+    actBtns1.className = 'prop-btn-row';
+    const bReplay = document.createElement('button'); bReplay.textContent = 'Phát lại';
+    bReplay.onclick = () => triggerManual('play', { activeClip: Number(clipSel.value) });
+    const bPower36 = document.createElement('button'); bPower36.textContent = 'Múa 36 giây';
+    bPower36.onclick = () => { clipSel.value = '25'; triggerManual('request', { activeClip: 25 }); };
+    const bResetPose = document.createElement('button'); bResetPose.textContent = 'Về thế nghỉ';
+    bResetPose.onclick = () => triggerManual('resetPose', { activeClip: 0 });
+    actBtns1.append(bReplay, bPower36, bResetPose);
+    actSec.append(actBtns1);
+
+    const actBtns2 = document.createElement('div');
+    actBtns2.className = 'prop-btn-row';
+    const bReveal = document.createElement('button'); bReveal.className = 'primary'; bReveal.textContent = 'Nhả câu đối';
+    bReveal.onclick = () => { clipSel.value = '31'; triggerManual('reveal', { activeClip: 31 }); };
+    const bRoll = document.createElement('button'); bRoll.textContent = 'Thu lại';
+    bRoll.onclick = () => triggerManual('roll');
+    actBtns2.append(bReveal, bRoll);
+    actSec.append(actBtns2);
+
+    const loopLbl = document.createElement('label');
+    loopLbl.className = 'prop-check';
+    loopLbl.innerHTML = `<span>Lặp bài múa</span><input type="checkbox"${obj.loop !== false ? ' checked' : ''}>`;
+    loopLbl.querySelector('input').onchange = e => patchLion({ loop: e.target.checked }, true);
+    actSec.append(loopLbl);
+    addLionSlider(actSec, 'danceSpeed', 'Tốc độ múa', 0, 1.5, 0.05, 1, '×');
+
+    const idleWrap = document.createElement('div');
+    idleWrap.className = 'ws-muted';
+    idleWrap.textContent = 'Động tác nghỉ sau sự kiện LIVE:';
+    const idleSel = document.createElement('select');
+    idleSel.className = 'prop-select';
+    for (const c of clips) {
+      const opt = new Option(c.label, String(c.id));
+      if (c.id === num(obj.idleClip, 1)) opt.selected = true;
+      idleSel.add(opt);
+    }
+    idleSel.onchange = () => patchLion({ idleClip: Number(idleSel.value) }, true);
+    actSec.append(idleWrap, idleSel);
+    extra.append(actSec);
+
+    // 3. Vị trí và kích thước (5 sliders — exact match with user screenshot #2)
+    const placeSec = document.createElement('details');
+    placeSec.className = 'prop-sec';
+    placeSec.open = true;
+    placeSec.innerHTML = `<summary>Vị trí và kích thước</summary>`;
+    addLionSlider(placeSec, 'x3d', 'Vị trí ngang', -3, 3, 0.01, 1.29, '', true);
+    addLionSlider(placeSec, 'z3d', 'Trước / sau', -2, 3, 0.01, 2.38, '', true);
+    addLionSlider(placeSec, 'y3d', 'Độ cao', -0.5, 2, 0.01, 0, '', true);
+    addLionSlider(placeSec, 'scale3d', 'Kích thước', 0.12, 0.85, 0.001, 0.282, '', true);
+    addLionSlider(placeSec, 'yawDeg', 'Hướng mặt', -180, 180, 1, -20, '°', true);
+    extra.append(placeSec);
+
+    // 4. Câu đối tùy chỉnh riêng từng Con Lân
+    const cp = {
+      preset: 0, line1: 'CHÚC MỪNG NĂM MỚI', line2: '', layout: 0, fontScale: 100,
+      bgColor: '#b70919', textColor: '#ffe383', holdSeconds: 3.4, holdOpen: false,
+      ...(obj.couplet || {}),
+    };
+    const cpSec = document.createElement('details');
+    cpSec.className = 'prop-sec';
+    cpSec.innerHTML = `<summary>Câu đối (Lời chúc trên lụa)</summary>`;
+
+    const presetSel = document.createElement('select');
+    presetSel.className = 'prop-select';
+    presetSel.add(new Option('Tự nhập lời chúc', ''));
+    const greets = getLionGreetingsList();
+    greets.forEach((g, idx) => presetSel.add(new Option(idx === 4 ? 'Câu đối hai vế' : g, String(idx))));
+    cpSec.append(presetSel);
+
+    const cpGrid = document.createElement('div');
+    cpGrid.className = 'couplet-grid';
+    const cpInputs = document.createElement('div');
+    cpInputs.style.display = 'flex';
+    cpInputs.style.flexDirection = 'column';
+    cpInputs.style.gap = '6px';
+    const ta1 = document.createElement('textarea');
+    ta1.className = 'prop-textarea'; ta1.maxLength = 88; ta1.rows = 2; ta1.placeholder = 'Vế thứ nhất (vd: CHÚC MỪNG NĂM MỚI)';
+    ta1.value = cp.line1 || '';
+    const ta2 = document.createElement('textarea');
+    ta2.className = 'prop-textarea'; ta2.maxLength = 88; ta2.rows = 2; ta2.placeholder = 'Vế thứ hai · tùy chọn (trống = 1 cột)';
+    ta2.value = cp.line2 || '';
+    cpInputs.append(ta1, ta2);
+
+    const prevCanvas = document.createElement('canvas');
+    prevCanvas.className = 'couplet-preview';
+    cpGrid.append(cpInputs, prevCanvas);
+    cpSec.append(cpGrid);
+
+    const paintPrev = () => {
+      const lanMod = window.__FGS_3D_V2__?.modules?.['lan-eteru-v4'];
+      if (lanMod?.paintCoupletPreview) lanMod.paintCoupletPreview(prevCanvas, cp);
+    };
+    const commitCouplet = (patchObj, checkpoint = false) => {
+      Object.assign(cp, patchObj);
+      obj.couplet = { ...cp };
+      paintPrev();
+      patchLion({ couplet: obj.couplet }, checkpoint);
+    };
+
+    presetSel.onchange = () => {
+      if (presetSel.value === '') return;
+      const idx = Number(presetSel.value);
+      const l1 = greets[idx] || greets[0];
+      const l2 = idx === 4 ? 'TẾT VỀ PHÚC AN KHANG' : '';
+      ta1.value = l1; ta2.value = l2;
+      commitCouplet({ preset: idx, line1: l1, line2: l2 }, true);
+    };
+    ta1.oninput = () => { presetSel.value = ''; commitCouplet({ line1: ta1.value }, false); };
+    ta1.onchange = () => commitCouplet({ line1: ta1.value }, true);
+    ta2.oninput = () => { presetSel.value = ''; commitCouplet({ line2: ta2.value }, false); };
+    ta2.onchange = () => commitCouplet({ line2: ta2.value }, true);
+
+    const laySel = document.createElement('select');
+    laySel.className = 'prop-select';
+    [['0', 'Mỗi từ một dòng'], ['1', 'Hai từ một dòng'], ['2', 'Theo dòng tự nhập (Enter)']].forEach(([v, t]) => {
+      const o = new Option(t, v); if (Number(v) === num(cp.layout, 0)) o.selected = true; laySel.add(o);
+    });
+    laySel.onchange = () => commitCouplet({ layout: Number(laySel.value) }, true);
+    cpSec.append(laySel);
+
+    const fontRow = document.createElement('div');
+    fontRow.className = 'field';
+    fontRow.innerHTML = `<span>Cỡ chữ</span><input type="range" min="60" max="110" step="1" value="${num(cp.fontScale, 100)}"><div class="num"><input type="number" min="60" max="110" value="${num(cp.fontScale, 100)}">%</div>`;
+    const [fr, fn] = fontRow.querySelectorAll('input');
+    fr.style.setProperty('--v', (100 * (num(cp.fontScale, 100) - 60) / 50) + '%');
+    fr.oninput = () => { fn.value = fr.value; fr.style.setProperty('--v', (100 * (Number(fr.value) - 60) / 50) + '%'); commitCouplet({ fontScale: Number(fr.value) }, false); };
+    fr.onchange = fn.onchange = () => { const v = clamp(Math.round(Number(fn.value)), 60, 110); fr.value = fn.value = v; commitCouplet({ fontScale: v }, true); };
+    cpSec.append(fontRow);
+
+    const holdRow = document.createElement('div');
+    holdRow.className = 'field';
+    holdRow.innerHTML = `<span>Thời gian mở</span><input type="range" min="1" max="15" step="0.1" value="${num(cp.holdSeconds, 3.4)}"><div class="num"><input type="number" min="1" max="15" step="0.1" value="${num(cp.holdSeconds, 3.4)}">s</div>`;
+    const [hr, hn] = holdRow.querySelectorAll('input');
+    hr.style.setProperty('--v', (100 * (num(cp.holdSeconds, 3.4) - 1) / 14) + '%');
+    hr.oninput = () => { hn.value = hr.value; hr.style.setProperty('--v', (100 * (Number(hr.value) - 1) / 14) + '%'); commitCouplet({ holdSeconds: Number(hr.value) }, false); };
+    hr.onchange = hn.onchange = () => { const v = clamp(+Number(hn.value).toFixed(1), 1, 15); hr.value = hn.value = v; commitCouplet({ holdSeconds: v }, true); };
+    cpSec.append(holdRow);
+
+    const colRow = document.createElement('div');
+    colRow.className = 'prop-color-row';
+    colRow.innerHTML = `<label>Màu lụa <input type="color" value="${esc(cp.bgColor)}"></label><label>Màu chữ <input type="color" value="${esc(cp.textColor)}"></label>`;
+    const [cBg, cFg] = colRow.querySelectorAll('input');
+    cBg.oninput = () => commitCouplet({ bgColor: cBg.value }, false);
+    cBg.onchange = () => commitCouplet({ bgColor: cBg.value }, true);
+    cFg.oninput = () => commitCouplet({ textColor: cFg.value }, false);
+    cFg.onchange = () => commitCouplet({ textColor: cFg.value }, true);
+    cpSec.append(colRow);
+
+    const holdChk = document.createElement('label');
+    holdChk.className = 'prop-check';
+    holdChk.innerHTML = `<span>Giữ câu đối khi mở hết</span><input type="checkbox"${cp.holdOpen ? ' checked' : ''}>`;
+    holdChk.querySelector('input').onchange = e => commitCouplet({ holdOpen: e.target.checked }, true);
+    cpSec.append(holdChk);
+
+    const prevBtns = document.createElement('div');
+    prevBtns.className = 'prop-btn-row';
+    const bHoldOn = document.createElement('button'); bHoldOn.className = 'primary'; bHoldOn.textContent = 'Xem & giữ trên lân';
+    bHoldOn.onclick = () => { holdChk.querySelector('input').checked = true; commitCouplet({ holdOpen: true }, false); triggerManual('previewBanner', { activeClip: 31 }); };
+    const bHoldOff = document.createElement('button'); bHoldOff.textContent = 'Thu lại';
+    bHoldOff.onclick = () => { holdChk.querySelector('input').checked = false; commitCouplet({ holdOpen: false }, false); triggerManual('roll'); };
+    prevBtns.append(bHoldOn, bHoldOff);
+    cpSec.append(prevBtns);
+    extra.append(cpSec);
+    paintPrev();
+
+    // 5. Chuyển động nâng cao
+    const advSec = document.createElement('details');
+    advSec.className = 'prop-sec';
+    advSec.innerHTML = `<summary>Chuyển động nâng cao</summary>`;
+    addLionSlider(advSec, 'force', 'Biên độ', 0.1, 1.2, 0.05, 1);
+    addLionSlider(advSec, 'headPower', 'Biên độ đầu', 0.5, 1.4, 0.05, 1);
+    addLionSlider(advSec, 'bounds', 'Phạm vi bước', 0, 2.5, 0.05, 2.1);
+    addLionSlider(advSec, 'follow', 'Độ trễ râu & đuôi', 0, 1.5, 0.05, 1);
+    for (const [k, lblTxt, defBool] of [
+      ['power', 'Tăng lực cho bài cũ', true],
+      ['enableUpright', 'Cho phép đứng hai chân', true],
+      ['travelMode', 'Di chuyển trên sân', true],
+      ['fabric', 'Vải chuyển động', true],
+      ['faceCameraOnBanner', 'Quay mặt camera khi mở câu đối', true],
+      ['rigDebug', 'Hiện xương (Debug)', false],
+    ]) {
+      const checked = obj[k] === undefined ? defBool : !!obj[k];
+      const l = document.createElement('label');
+      l.className = 'prop-check';
+      l.innerHTML = `<span>${lblTxt}</span><input type="checkbox"${checked ? ' checked' : ''}>`;
+      l.querySelector('input').onchange = e => patchLion({ [k]: e.target.checked }, true);
+      advSec.append(l);
+    }
+    extra.append(advSec);
   } else if (obj && !locked) {
     if (obj.live === true) {
       const attached = obj.treeAttached !== false;
@@ -2140,6 +2780,7 @@ function renderLayerList() {
       `<img draggable="false" alt="">` +
       `<span title="${esc(name)}">${esc(name)}</span>` +
       (isTree && isTree3d() ? '<span class="badge-mini">3D</span>' : '') +
+      (obj?.type === 'lion3d' ? '<span class="badge-mini">LÂN 3D</span>' : '') +
       (obj?.live ? '<span class="badge-mini">LIVE</span>' : '') +
       `<button class="lock-btn" title="${locked ? 'Mở khóa' : 'Khóa lớp'}">${icon(locked ? 'lock' : 'lock-open')}</button>` +
       `<button class="more-btn" title="Tùy chọn">${icon('ellipsis')}</button>`;
@@ -2213,6 +2854,7 @@ function workspaceSignature() {
     return JSON.stringify({
       p: 'live', tab: state.liveTab, season: state.activeSeason,
       live: state.project.live, hangLen: (state.project.hangPoints || []).length,
+      lions: (state.project.objects || []).filter(o => o.type === 'lion3d').map(o => [o.id, o.name, o.hidden]),
       tiktok: state.tiktok,
     });
   }
@@ -2418,6 +3060,113 @@ function renderLiveWorkspace(ws) {
           <div class="ws-muted">Tự động bắn hiệu ứng sao lấp lánh 3,5 giây khi người xem tặng quà đạt ngưỡng xu.</div>
         </div>
       </div>`;
+  } else if (state.liveTab === 'lions') {
+    const rules = Array.isArray(cfg.lionRules) ? cfg.lionRules : [];
+    const lionsOnStage = (state.project.objects || []).filter(o => o.type === 'lion3d');
+    const clips = getLionClipsList();
+    const giftsCatalog = (state.catalog?.gifts || []).slice(0, 120);
+    const clipOptions = sel => clips.map(c => `<option value="${c.id}"${c.id === sel ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
+    const trigTypes = [
+      ['gift_coins', 'Mốc giá trị xu quà'],
+      ['gift_id', 'Đúng loại quà cụ thể'],
+      ['gift_combo', 'Mốc Combo quà'],
+      ['gift_any', 'Bất kỳ quà nào'],
+      ['heart_milestone', 'Đạt mốc Tim'],
+      ['follow', 'Người xem Follow kênh'],
+      ['share', 'Người xem Chia sẻ LIVE'],
+      ['chat_keyword', 'Từ khóa bình luận (Chat)'],
+    ];
+    const interruptTypes = [
+      ['higher_priority', 'Ưu tiên cao cắt ngang'],
+      ['queue', 'Xếp hàng chờ (tối đa 8)'],
+      ['immediate', 'Diễn ngay lập tức'],
+      ['drop_if_busy', 'Bỏ qua nếu Lân đang bận'],
+    ];
+
+    const rulesHtml = rules.length
+      ? rules.map((r, idx) => {
+          const trig = r.trigger || {};
+          const targ = r.target || {};
+          const act = r.action || {};
+          const pol = r.policy || {};
+          const cpOvr = act.coupletOverride || {};
+          const tType = trig.type || 'gift_coins';
+          const targMode = targ.mode || 'all';
+          const selLionIds = new Set((targ.lionIds || []).map(Number));
+          const giftIdsStr = Array.isArray(trig.giftIds) ? trig.giftIds.join(', ') : '';
+          let trigDetail = '';
+          if (tType === 'gift_id') {
+            const gOpts = giftsCatalog.map(g => `<option value="${esc(g.id)}">${esc(g.vi || g.name)} (${fmtNum(g.coins)} xu · #${esc(g.id)})</option>`).join('');
+            trigDetail = `<div class="rule-field"><span>ID / tên quà (ngăn bởi dấu phẩy)</span><input class="ws-input" style="width:100%" data-r-idx="${idx}" data-r-path="trigger.giftIds" value="${esc(giftIdsStr)}" placeholder="vd: 5655, Hoa Hồng"></div>
+              ${gOpts ? `<div class="rule-field"><span>Thêm nhanh từ danh sách quà</span><select class="ws-select" data-r-add-gift="${idx}"><option value="">+ Chọn quà để thêm…</option>${gOpts}</select></div>` : ''}`;
+          } else if (tType === 'gift_coins') {
+            trigDetail = `<div class="rule-field"><span>Xu tối thiểu</span><input class="ws-input" type="number" min="0" data-r-idx="${idx}" data-r-path="trigger.minCoins" value="${num(trig.minCoins, 1)}"></div>
+              <div class="rule-field"><span>Xu tối đa (0 = không giới hạn)</span><input class="ws-input" type="number" min="0" data-r-idx="${idx}" data-r-path="trigger.maxCoins" value="${num(trig.maxCoins, 0)}"></div>`;
+          } else if (tType === 'gift_combo') {
+            trigDetail = `<div class="rule-field"><span>Combo tối thiểu (≥)</span><input class="ws-input" type="number" min="1" data-r-idx="${idx}" data-r-path="trigger.minCombo" value="${num(trig.minCombo, 5)}"></div>`;
+          } else if (tType === 'chat_keyword') {
+            trigDetail = `<div class="rule-field"><span>Từ khóa trong bình luận</span><input class="ws-input" style="width:100%" data-r-idx="${idx}" data-r-path="trigger.keyword" value="${esc(trig.keyword || '')}" placeholder="vd: múa lân, chúc tết"></div>`;
+          }
+          const specificPick = targMode === 'specific'
+            ? `<div class="rule-lions-pick">${
+                lionsOnStage.length
+                  ? lionsOnStage.map(l => `<label><input type="checkbox" data-r-lion="${idx}" value="${l.id}"${selLionIds.has(l.id) ? ' checked' : ''}>${esc(l.name || 'Lân #' + l.id)}</label>`).join('')
+                  : '<span class="rule-hint">Chưa có Con Lân 3D nào trên sân khấu — hãy thêm từ tab Thư viện → Lân 3D.</span>'
+              }</div>`
+            : '';
+
+          return `<div class="rule-card">
+            <div class="rule-head">
+              <label class="switch" style="gap:6px"><input type="checkbox" data-r-idx="${idx}" data-r-path="enabled"${r.enabled !== false ? ' checked' : ''}><span class="track"></span></label>
+              <input class="rule-name" type="text" data-r-idx="${idx}" data-r-path="name" value="${esc(r.name || 'Quy tắc mới')}" placeholder="Tên quy tắc…">
+              <span class="ws-muted">Ưu tiên:</span>
+              <input class="ws-input" style="width:62px" type="number" min="1" max="100" data-r-idx="${idx}" data-r-path="priority" value="${num(r.priority, 50)}">
+              <button type="button" class="primary" data-r-test="${esc(r.id)}">${icon('wand-sparkles')} Thử ngay</button>
+              <button type="button" class="btn-danger" data-r-del="${idx}" title="Xóa quy tắc">${icon('trash-2')}</button>
+            </div>
+            <div class="rule-grid">
+              <div class="rule-field"><span>Loại sự kiện TikTok</span><select class="ws-select" data-r-idx="${idx}" data-r-path="trigger.type">${trigTypes.map(([k, l]) => `<option value="${k}"${k === tType ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+              ${trigDetail}
+              <div class="rule-field"><span>Con Lân thực hiện</span><select class="ws-select" data-r-idx="${idx}" data-r-path="target.mode">
+                <option value="all"${targMode === 'all' ? ' selected' : ''}>Tất cả Lân đang hiện</option>
+                <option value="round_robin"${targMode === 'round_robin' ? ' selected' : ''}>Luân phiên từng Con Lân</option>
+                <option value="specific"${targMode === 'specific' ? ' selected' : ''}>Chọn Con Lân cụ thể</option>
+              </select></div>
+              <div class="rule-field"><span>Động tác / Bài múa</span><select class="ws-select" data-r-idx="${idx}" data-r-path="action.clip">${clipOptions(num(act.clip, 25))}</select></div>
+              <div class="rule-field"><span>Số lần diễn (1–5)</span><input class="ws-input" type="number" min="1" max="5" data-r-idx="${idx}" data-r-path="action.repeat" value="${num(act.repeat, 1)}"></div>
+              <div class="rule-field"><span>Khi Lân đang bận</span><select class="ws-select" data-r-idx="${idx}" data-r-path="policy.interrupt">${interruptTypes.map(([k, l]) => `<option value="${k}"${k === (pol.interrupt || 'higher_priority') ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+              <div class="rule-field"><span>Hồi chiêu (giây)</span><input class="ws-input" type="number" min="0" max="120" data-r-idx="${idx}" data-r-path="policy.cooldownSec" value="${Math.round(num(pol.cooldownMs, 2000) / 1000)}"></div>
+            </div>
+            ${specificPick}
+            <div class="rule-couplet-box">
+              <label class="switch"><span>Ghi đè câu đối động khi kích hoạt sự kiện này</span><input type="checkbox" data-r-idx="${idx}" data-r-path="action.coupletOverride.enabled"${cpOvr.enabled ? ' checked' : ''}><span class="track"></span></label>
+              ${cpOvr.enabled ? `<div class="rule-grid">
+                <div class="rule-field"><span>Vế thứ nhất</span><textarea class="prop-textarea" rows="2" maxlength="88" data-r-idx="${idx}" data-r-path="action.coupletOverride.line1">${esc(cpOvr.line1 || 'CẢM ƠN\n{sender}')}</textarea></div>
+                <div class="rule-field"><span>Vế thứ hai (tùy chọn)</span><textarea class="prop-textarea" rows="2" maxlength="88" data-r-idx="${idx}" data-r-path="action.coupletOverride.line2">${esc(cpOvr.line2 || '')}</textarea></div>
+                <div class="rule-field"><span>Giữ câu đối (giây)</span><input class="ws-input" type="number" min="1" max="15" step="0.5" data-r-idx="${idx}" data-r-path="action.coupletOverride.holdSeconds" value="${num(cpOvr.holdSeconds, 5)}"></div>
+              </div>
+              <div class="rule-hint">Biến tự động: <b>{sender}</b> (người tặng), <b>{gift}</b> (tên quà), <b>{qty}</b> (số lượng), <b>{coins}</b> (số xu), <b>{hearts}</b> (tổng tim).</div>` : ''}
+            </div>
+          </div>`;
+        }).join('')
+      : `<div class="ws-muted" style="padding:10px 0">Chưa có quy tắc nào. Bấm <b>“Tạo 4 quy tắc mẫu Tết”</b> để thiết lập nhanh theo từng mức quà &amp; mốc tim, hoặc bấm <b>“Thêm quy tắc”</b> để tự cấu hình.</div>`;
+
+    body = `
+      <div class="ws-card">
+        <div class="ws-row">
+          <div>
+            <h3>${icon('sparkles')} Kết nối Sự kiện LIVE → Múa Lân 3D</h3>
+            <div class="ws-muted">Hiện có <b>${lionsOnStage.length}</b> Con Lân 3D trên sân khấu (hỗ trợ tối đa 6 con chạy đồng thời, đồng bộ 100% sang OBS).</div>
+          </div>
+          <div class="ws-row-wrap">
+            <button id="lr-add" class="primary">${icon('plus')} Thêm quy tắc</button>
+            <button id="lr-preset">${icon('wand-sparkles')} Tạo 4 quy tắc mẫu Tết</button>
+            <button id="lr-clear-q">${icon('refresh-cw')} Dọn hàng đợi</button>
+          </div>
+        </div>
+        ${lionsOnStage.length === 0 ? '<div class="tt-err">Chưa có Con Lân 3D nào trên sân khấu. Hãy vào mục <b>Trang trí → Thư viện → Lân 3D</b> để thêm 1 hoặc nhiều Con Lân trước.</div>' : ''}
+      </div>
+      ${rulesHtml}`;
   } else {
     const rows = cfg.history || [];
     const totalRecv = Object.values(tt.counts || {}).reduce((a, b) => a + b, 0);
@@ -2451,6 +3200,7 @@ function renderLiveWorkspace(ws) {
     <div class="ws-tabs">
       <button class="${state.liveTab === 'overview' ? 'active' : ''}" data-ltab="overview">${icon('grid')} Tổng quan</button>
       <button class="${state.liveTab === 'config' ? 'active' : ''}" data-ltab="config">${icon('sliders-horizontal')} Cấu hình</button>
+      <button class="${state.liveTab === 'lions' ? 'active' : ''}" data-ltab="lions">${icon('sparkles')} Quy tắc Múa Lân</button>
       <button class="${state.liveTab === 'history' ? 'active' : ''}" data-ltab="history">${icon('layers')} Lịch sử</button>
     </div>
     <div class="ws-scroll">${body}</div>`;
@@ -2557,12 +3307,102 @@ function renderLiveWorkspace(ws) {
   const rstH = ws.querySelector('#reset-hang-pts');
   if (rstH) rstH.onclick = () => {
     if (isTree3d()) {
-      if (tree3dRuntime.api) tree3dRuntime.api.resetAnchors();
+      studioStage3d?.rebuildAutoAnchors?.();
       runCmd('resetHangPoints3d');
     } else {
       runCmd('resetHangPoints');
     }
   };
+
+  // Lion Dance LIVE Rules handlers
+  const cloneRules = () => JSON.parse(JSON.stringify(Array.isArray(state.project.live?.lionRules) ? state.project.live.lionRules : []));
+  const saveRules = (nextRules) => runCmd('saveLionRules', { rules: nextRules });
+
+  const lrAdd = ws.querySelector('#lr-add');
+  if (lrAdd) {
+    lrAdd.onclick = () => {
+      const next = cloneRules();
+      next.push({
+        id: 'rule-' + Date.now(),
+        enabled: true,
+        name: `Quy tắc Múa Lân #${next.length + 1}`,
+        priority: 50,
+        trigger: { type: 'gift_coins', giftIds: [], minCoins: 100, maxCoins: 0, minCombo: 5, keyword: '' },
+        target: { mode: 'all', lionIds: [] },
+        action: { clip: 31, repeat: 1, speedOverride: null, coupletOverride: { enabled: false, line1: 'CẢM ƠN\n{sender}', line2: '', holdSeconds: 4.5 } },
+        policy: { interrupt: 'higher_priority', cooldownMs: 3000, returnToIdle: true },
+      });
+      saveRules(next);
+    };
+  }
+  const lrPreset = ws.querySelector('#lr-preset');
+  if (lrPreset) lrPreset.onclick = () => runCmd('applyTetLionRulePresets');
+  const lrClearQ = ws.querySelector('#lr-clear-q');
+  if (lrClearQ) lrClearQ.onclick = () => runCmd('clearLionQueue');
+
+  ws.querySelectorAll('[data-r-test]').forEach(btn => {
+    btn.onclick = () => runCmd('testLionRule', { ruleId: btn.dataset.rTest });
+  });
+  ws.querySelectorAll('[data-r-del]').forEach(btn => {
+    btn.onclick = () => {
+      const next = cloneRules();
+      next.splice(Number(btn.dataset.rDel), 1);
+      saveRules(next);
+    };
+  });
+  ws.querySelectorAll('[data-r-add-gift]').forEach(sel => {
+    sel.onchange = () => {
+      const gid = sel.value;
+      if (!gid) return;
+      const next = cloneRules();
+      const r = next[Number(sel.dataset.rAddGift)];
+      if (!r) return;
+      r.trigger = r.trigger || {};
+      const arr = Array.isArray(r.trigger.giftIds) ? r.trigger.giftIds : [];
+      if (!arr.includes(gid)) arr.push(gid);
+      r.trigger.giftIds = arr;
+      saveRules(next);
+    };
+  });
+  ws.querySelectorAll('[data-r-lion]').forEach(chk => {
+    chk.onchange = () => {
+      const idx = Number(chk.dataset.rLion);
+      const next = cloneRules();
+      const r = next[idx];
+      if (!r) return;
+      const checked = [...ws.querySelectorAll(`[data-r-lion="${idx}"]:checked`)].map(el => Number(el.value));
+      r.target = { ...(r.target || {}), mode: 'specific', lionIds: checked };
+      saveRules(next);
+    };
+  });
+  ws.querySelectorAll('[data-r-path]').forEach(el => {
+    el.onchange = () => {
+      const idx = Number(el.dataset.rIdx);
+      const pathStr = el.dataset.rPath;
+      const next = cloneRules();
+      const r = next[idx];
+      if (!r) return;
+      if (pathStr === 'policy.cooldownSec') {
+        r.policy = r.policy || {};
+        r.policy.cooldownMs = Math.max(0, Math.round(Number(el.value) || 0)) * 1000;
+      } else if (pathStr === 'trigger.giftIds') {
+        r.trigger = r.trigger || {};
+        r.trigger.giftIds = String(el.value || '').split(',').map(s => s.trim()).filter(Boolean);
+      } else {
+        const segs = pathStr.split('.');
+        let cur = r;
+        for (let k = 0; k < segs.length - 1; k++) {
+          if (!cur[segs[k]] || typeof cur[segs[k]] !== 'object') cur[segs[k]] = {};
+          cur = cur[segs[k]];
+        }
+        const leaf = segs[segs.length - 1];
+        if (el.type === 'checkbox') cur[leaf] = el.checked;
+        else if (el.type === 'number' || leaf === 'clip' || leaf === 'repeat') cur[leaf] = Number(el.value) || 0;
+        else cur[leaf] = el.value;
+      }
+      saveRules(next);
+    };
+  });
 }
 
 function historyRowHtml(row) {
@@ -2662,20 +3502,37 @@ async function exportTransparentPng() {
       ctx.restore();
     };
 
-    for (const entry of layerOrderEntries()) {
+    const ordered = layerOrderEntries();
+    let live3dIdx = 0;
+    for (let i = 0; i < ordered.length; i++) {
+      const entry = ordered[i];
+      if (is3dLayerEntry(entry)) {
+        let includeTree = false;
+        const lionIds = new Set();
+        let j = i;
+        while (j < ordered.length && is3dLayerEntry(ordered[j])) {
+          if (ordered[j].key === 'tree') includeTree = true;
+          else if (ordered[j].object?.id != null) lionIds.add(ordered[j].object.id);
+          j++;
+        }
+        i = j - 1;
+        if (studioStage3d && studioStage3d.hasActiveContent()) {
+          const glCanvas = studioStage3d.renderPass(includeTree, lionIds);
+          ctx.save();
+          if (includeTree) {
+            ctx.globalAlpha = clamp(num(state.project.treeOpacity, 100), 0, 100) / 100;
+            const flt = buildFilter(state.project.treeFilter, sx);
+            if (flt && flt !== 'none') ctx.filter = flt;
+          }
+          ctx.drawImage(glCanvas, 0, 0, 1080, 1920);
+          ctx.restore();
+        }
+        continue;
+      }
       if (entry.key === 'tree') {
         if (state.project.treeHidden === true) continue;
         const tf = treeTransform();
-        let img = null;
-        if (isTree3d() && tree3dRuntime.api) {
-          const prevShow = state.project.live?.showHangPoints !== false && !state.preview && !state.hand;
-          tree3dRuntime.api.setShowAnchors(false);
-          const dataUrl = tree3dRuntime.api.captureDataUrl();
-          tree3dRuntime.api.setShowAnchors(prevShow);
-          img = await loadExportImg(dataUrl);
-        } else {
-          img = await loadExportImg(treeSrc());
-        }
+        const img = await loadExportImg(treeSrc());
         if (tf && img) {
           drawFitted(img, tf.cx, tf.cy, tf.w, tf.h, tf.rotDeg,
             clamp(num(state.project.treeOpacity, 100), 0, 100) / 100,
@@ -2684,9 +3541,8 @@ async function exportTransparentPng() {
         continue;
       }
       const raw = entry.object;
-      if (raw.hidden === true || (raw.type === 'heartjar' && raw.enabled === false)) continue;
-      if (isLiveAttachedOn3dTree(raw, now)) continue;
-      const vis = liveVisual(raw, now);
+      if (raw.type === 'lion3d' || raw.hidden === true || (raw.type === 'heartjar' && raw.enabled === false)) continue;
+      const vis = liveVisual(raw, now, live3dIdx++);
       if (!vis) continue;
       const [w, h] = objectDimensions(vis);
       const opacity = clamp(num(vis.opacity, 100), 0, 100) / 100;
@@ -2794,6 +3650,14 @@ byId('tree-subtabs').querySelectorAll('button[data-tsub]').forEach(btn => {
     renderLibrary();
   };
 });
+byId('tree3d-filters')?.querySelectorAll('button[data-tgrp]').forEach(btn => {
+  btn.onclick = () => {
+    state.tree3dFilter = btn.dataset.tgrp;
+    state.assetPage = 0;
+    renderLibrary();
+  };
+});
+byId('import-3d')?.addEventListener('click', () => runCmd('import3dModule'));
 byId('query').oninput = e => { state.query = e.target.value; state.assetPage = 0; renderLibrary(); };
 byId('favorites').onclick = () => { state.onlyFav = !state.onlyFav; state.assetPage = 0; renderLibrary(); };
 byId('prev').onclick = () => { state.assetPage--; renderLibrary(); };
@@ -2875,10 +3739,17 @@ window.addEventListener('keydown', e => {
       } else {
         const obj = selectedObject();
         if (obj && !obj.locked) {
-          obj.x = clamp(Math.round(num(obj.x, 360) + dx), 0, 720);
-          obj.y = clamp(Math.round(num(obj.y, 680) + dy), 0, 1280);
-          renderSceneFrame(performance.now()); syncSliderValues();
-          call('patchObject', { id: obj.id, checkpoint: true, fields: { x: obj.x, y: obj.y } }).then(applyGeometryPatch).catch(() => {});
+          if (obj.type === 'lion3d') {
+            obj.x3d = +clamp(num(obj.x3d, 0) + dx * 0.03, -3, 3).toFixed(2);
+            obj.y3d = +clamp(num(obj.y3d, 0) - dy * 0.03, -0.5, 2).toFixed(2);
+            renderSceneFrame(performance.now()); syncLionPlaceInputs(obj);
+            call('patchObject', { id: obj.id, checkpoint: true, fields: { x3d: obj.x3d, y3d: obj.y3d } }).catch(() => {});
+          } else {
+            obj.x = clamp(Math.round(num(obj.x, 360) + dx), 0, 720);
+            obj.y = clamp(Math.round(num(obj.y, 680) + dy), 0, 1280);
+            renderSceneFrame(performance.now()); syncSliderValues();
+            call('patchObject', { id: obj.id, checkpoint: true, fields: { x: obj.x, y: obj.y } }).then(applyGeometryPatch).catch(() => {});
+          }
         }
       }
     }

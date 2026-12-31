@@ -42,7 +42,7 @@
   <div><em id="st-live-dot" class="offline"></em>TikTok <small id="st-live-text">Offline</small></div>
   <div><em id="st-obs-dot" class="offline"></em>OBS <small id="st-obs-text">Offline</small></div>
   <div data-i="layers"><span id="st-scene">Chưa chọn</span></div>
-  <div data-i="info"><span id="st-version">v2.1.0</span></div>
+  <div data-i="info"><span id="st-version">v2.2.0</span></div>
  </div>
 </nav>
 <section id="library" hidden>
@@ -52,8 +52,14 @@
   <button data-tsub="basic" class="active">Cây cơ bản</button>
   <button data-tsub="3d">Cây 3D</button>
  </div>
+ <div id="tree3d-filters" class="sub-pills" hidden>
+  <button data-tgrp="all" class="active">Tất cả</button>
+  <button data-tgrp="dao">Đào cổ thụ</button>
+  <button data-tgrp="mai">Mai vàng</button>
+  <button data-tgrp="custom">Tự thêm</button>
+ </div>
  <label class="search"><i data-i="search"></i><input type="search" id="query" placeholder="Tìm kiếm tài nguyên" aria-label="Tìm kiếm tài nguyên"></label>
- <div class="row"><button id="upload" data-i="image-plus">Thêm ảnh</button><button id="jar" data-i="sparkles">Thêm hũ sao</button></div>
+ <div class="row"><button id="upload" data-i="image-plus">Thêm ảnh</button><button id="import-3d" data-i="download" hidden>Import 3D</button><button id="jar" data-i="sparkles">Thêm hũ sao</button></div>
  <div id="gift-controls" hidden>
   <div class="gift-ctrl-top">
    <select id="gift-sort" aria-label="Sắp xếp quà">

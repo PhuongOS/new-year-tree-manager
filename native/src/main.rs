@@ -90,13 +90,14 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn read_vault_artwork(vault: &RwLock<vault::AssetVault>, raw_path: &str) -> Option<Vec<u8>> {
+fn read_vault_artwork(vault: &RwLock<vault::AssetVault>, raw_path: &str) -> Option<(&'static str, Vec<u8>)> {
     let encoded = raw_path.strip_prefix("/artwork/")?;
     let key = percent_decode(encoded);
-    if !key.ends_with(".png") || !season::is_safe_asset_key(&key) {
+    if !vault::is_supported_image_key(&key) || !season::is_safe_asset_key(&key) {
         return None;
     }
-    vault.read().ok()?.read_asset(&key).ok()
+    let bytes = vault.read().ok()?.read_asset(&key).ok()?;
+    Some((vault::mime_for_asset_key(&key), bytes))
 }
 
 fn app_icon() -> Option<Icon> {
@@ -299,6 +300,37 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .body(body.map(Cow::Owned).unwrap_or(Cow::Borrowed(&[][..])))
                     .unwrap();
             }
+            if path == "/3d/stage.js" {
+                if !gate_for_protocol.load(Ordering::Relaxed) {
+                    return Response::builder().status(503).body(Cow::Borrowed(&b"Vault not ready"[..])).unwrap();
+                }
+                let body = vault_for_protocol.read().ok().and_then(|v| v.stage3d_js().ok());
+                return Response::builder()
+                    .status(if body.is_some() { 200 } else { 404 })
+                    .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cache-Control", "no-store, private")
+                    .body(body.map(Cow::Owned).unwrap_or(Cow::Borrowed(&[][..])))
+                    .unwrap();
+            }
+            if let Some(rest) = path.strip_prefix("/3d/module/")
+                && let Some(mod_id) = rest.strip_suffix(".js")
+            {
+                if !gate_for_protocol.load(Ordering::Relaxed) {
+                    return Response::builder().status(503).body(Cow::Borrowed(&b"Vault not ready"[..])).unwrap();
+                }
+                let body = vault_for_protocol
+                    .read()
+                    .ok()
+                    .and_then(|v| v.decrypt_module3d(mod_id).ok());
+                return Response::builder()
+                    .status(if body.is_some() { 200 } else { 404 })
+                    .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cache-Control", "no-store, private")
+                    .body(body.map(Cow::Owned).unwrap_or(Cow::Borrowed(&[][..])))
+                    .unwrap();
+            }
             if let Some(rest) = path.strip_prefix("/3d/tree/")
                 && let Some(trimmed) = rest.strip_suffix(".js")
             {
@@ -330,10 +362,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "/assets/700Bold.woff" => ("font/woff", Some(Cow::Borrowed(FONT_BOLD))),
                 "/assets/noel.png" => ("image/png", Some(Cow::Borrowed(BACKDROP_NOEL))),
                 "/assets/tet.png" => ("image/png", Some(Cow::Borrowed(BACKDROP_TET))),
-                _ => (
-                    "image/png",
-                    read_vault_artwork(&vault_for_protocol, path).map(Cow::Owned),
-                ),
+                _ => match read_vault_artwork(&vault_for_protocol, path) {
+                    Some((mime, bytes)) => (mime, Some(Cow::Owned(bytes))),
+                    None => ("application/octet-stream", None),
+                },
             };
             Response::builder()
                 .status(if body.is_some() { 200 } else { 404 })
@@ -474,10 +506,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             let _ = fs::write(
                                 path,
                                 format!(
-                                    "Standalone Pro OK\nSeason: {}\nTrees2D: {}\nTrees3D: {}\nGifts: {}\n",
+                                    "Standalone Pro OK\nSeason: {}\nTrees2D: {}\nTrees3D: {}\nActors3D: {}\nGifts: {}\n",
                                     studio.artwork.active_season,
                                     studio.artwork.items("trees").len(),
                                     studio.artwork.items("trees3d").len(),
+                                    studio.artwork.items("actors3d").len(),
                                     studio.artwork.items("gifts").len(),
                                 ),
                             );

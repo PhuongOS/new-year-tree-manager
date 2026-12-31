@@ -12,7 +12,7 @@ use crate::{
     anchoring::AlphaMask,
     geom::{Pos2, Vec2, pos2, vec2},
     project::number,
-    season::{DEFAULT_SEASON_ID, SeasonSpec, is_safe_asset_key},
+    season::{SeasonSpec, is_safe_asset_key},
     vault::AssetVault,
 };
 
@@ -44,10 +44,16 @@ fn normalize_season_catalog(raw: &Value, spec: &SeasonSpec) -> Value {
     Value::Object(normalized)
 }
 
-fn combine_catalog(season_catalog: &Value, shared_gifts: &Value, trees3d: &[Value]) -> Value {
+fn combine_catalog(
+    season_catalog: &Value,
+    shared_gifts: &Value,
+    trees3d: &[Value],
+    actors3d: &[Value],
+) -> Value {
     let mut merged = season_catalog.as_object().cloned().unwrap_or_default();
     merged.insert("gifts".into(), shared_gifts.clone());
     merged.insert("trees3d".into(), json!(trees3d));
+    merged.insert("actors3d".into(), json!(actors3d));
     Value::Object(merged)
 }
 
@@ -66,7 +72,7 @@ impl Artwork {
     pub fn empty(vault: Arc<RwLock<AssetVault>>, initial_season: &str) -> Self {
         let spec = SeasonSpec::builtin_for(initial_season);
         let empty_season = json!({"trees": [], "stickers": [], "banners": [], "balls": []});
-        let catalog = combine_catalog(&empty_season, &json!([]), &[]);
+        let catalog = combine_catalog(&empty_season, &json!([]), &[], &[]);
         Self {
             vault,
             active_season: spec.id.clone(),
@@ -78,9 +84,9 @@ impl Artwork {
         }
     }
 
-    /// Reloads the active season's manifest, 2D catalog, 3D catalog, and shared gifts from `AssetVault`.
+    /// Reloads the active season's manifest, 2D catalog, 3D trees/actors, and shared gifts from `AssetVault`.
     pub fn reload_from_vault(&mut self) -> Result<(), String> {
-        let (season_id, spec, raw_catalog, shared_gifts, trees3d) = {
+        let (season_id, spec, raw_catalog, shared_gifts, trees3d, actors3d) = {
             let guard = self.vault.read().map_err(|_| "Lỗi khóa AssetVault.")?;
             let Some(sid) = guard.active_season().map(str::to_owned) else {
                 return Err("AssetVault chưa nạp mùa hoạt động.".into());
@@ -100,7 +106,8 @@ impl Artwork {
                 .filter(|v: &Value| v.is_array())
                 .unwrap_or_else(|| json!([]));
             let trees3d = guard.trees3d_catalog_entries();
-            (sid, spec, raw_catalog, shared_gifts, trees3d)
+            let actors3d = guard.actors3d_catalog_entries();
+            (sid, spec, raw_catalog, shared_gifts, trees3d, actors3d)
         };
 
         let normalized = normalize_season_catalog(&raw_catalog, &spec);
@@ -116,7 +123,7 @@ impl Artwork {
         self.active_season = season_id;
         self.spec = spec;
         self.shared_gifts = gifts.clone();
-        self.catalog = combine_catalog(&normalized, &gifts, &trees3d);
+        self.catalog = combine_catalog(&normalized, &gifts, &trees3d, &actors3d);
         self.clear_cache();
         Ok(())
     }
@@ -185,6 +192,10 @@ impl Artwork {
         self.vault.read().is_ok_and(|v| v.has_tree3d(id))
     }
 
+    pub fn first_tree3d_id(&self) -> Option<String> {
+        self.vault.read().ok().and_then(|v| v.first_tree3d_id())
+    }
+
     pub fn tree3d_dimensions(&self, id: &str) -> (u32, u32) {
         self.vault
             .read()
@@ -234,17 +245,26 @@ impl Artwork {
 
     pub fn live_region(&mut self, project: &mut Value) -> Option<crate::live::Region> {
         if project["treeMode"] == "3d" {
-            let fallback = if self.active_season == DEFAULT_SEASON_ID {
-                "truyen-thong"
+            let req_id = project["tree3dId"].as_str().unwrap_or("");
+            let resolved_id = if !req_id.is_empty() && self.has_tree3d(req_id) {
+                Some(req_id.to_owned())
             } else {
-                "mai-truc-kim"
+                self.first_tree3d_id()
             };
-            let id = project["tree3dId"].as_str().unwrap_or(fallback);
-            let (w, h) = self.tree3d_dimensions(id);
-            let dims = vec2(w as f32, h as f32);
-            project["treeImage"] = json!({"src": format!("3d:{id}"), "width": w, "height": h});
-            let geometry = crate::interaction::tree_transform(project, dims).0;
-            return Some(crate::live::Region { tree: geometry, mask: None });
+            if let Some(id) = resolved_id {
+                if project["tree3dId"].as_str() != Some(id.as_str()) {
+                    project["tree3dId"] = json!(id);
+                }
+                let (w, h) = self.tree3d_dimensions(&id);
+                let dims = vec2(w as f32, h as f32);
+                project["treeImage"] = json!({"src": format!("3d:{id}"), "width": w, "height": h});
+                let geometry = crate::interaction::tree_transform(project, dims).0;
+                return Some(crate::live::Region { tree: geometry, mask: None });
+            } else {
+                // Active season has no 3D trees (e.g. Noel after legacy 3D removal): fall back cleanly to 2D.
+                project["treeMode"] = json!("2d");
+                project["tree3dId"] = Value::Null;
+            }
         }
         let source = project["customTree"]["src"]
             .as_str()

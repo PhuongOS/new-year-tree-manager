@@ -70,3 +70,24 @@ pub fn choose_png_save(suggested: &str) -> Option<PathBuf> {
     let end = file.iter().position(|&unit| unit == 0)?;
     (accepted != 0).then(|| PathBuf::from(OsString::from_wide(&file[..end])))
 }
+
+pub fn choose_3d_module() -> Option<PathBuf> {
+    let mut file = vec![0u16; 32768];
+    let filter: Vec<u16> =
+        "Mô-đun 3D Eteru (*.fgs3d; *.vfx.json)\0*.fgs3d;*.json\0Gói mô-đun 3D (*.fgs3d)\0*.fgs3d\0Preset Eteru (*.vfx.json)\0*.json\0\0"
+            .encode_utf16()
+            .collect();
+    let mut request = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: filter.as_ptr(),
+        nFilterIndex: 1,
+        lpstrFile: file.as_mut_ptr(),
+        nMaxFile: file.len() as u32,
+        lpstrDefExt: std::ptr::null(),
+        Flags: OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST,
+        ..Default::default()
+    };
+    let accepted = unsafe { GetOpenFileNameW(&mut request) };
+    let end = file.iter().position(|&unit| unit == 0)?;
+    (accepted != 0).then(|| PathBuf::from(OsString::from_wide(&file[..end])))
+}

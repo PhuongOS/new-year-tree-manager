@@ -684,6 +684,50 @@ impl Studio {
                 snap["selectedTarget"] = json!("tree");
                 Ok(snap)
             }
+            "import3dModule" => {
+                let Some(path) = dialog::choose_3d_module() else {
+                    return Ok(json!({"cancelled": true}));
+                };
+                let imported = self
+                    .vault
+                    .write()
+                    .map_err(|_| "Lỗi khóa AssetVault.".to_owned())?
+                    .import_user_3d(&path)?;
+                self.artwork.reload_from_vault()?;
+                if let Some(output) = &self.output {
+                    output.set_catalog(&self.artwork.catalog);
+                }
+                self.bump();
+                let name = imported["name"].as_str().unwrap_or("Mô-đun 3D");
+                let kind_label = if imported["kind"] == "actor3d" { "Lân / Nhân vật 3D" } else { "Cây 3D" };
+                let mut snap = self.full_snapshot(Some(&format!(
+                    "Đã import & mã hóa {kind_label}: {name}"
+                )));
+                snap["imported3d"] = imported;
+                Ok(snap)
+            }
+            "deleteUser3dModule" => {
+                let id = payload["id"].as_str().ok_or("Thiếu mã mô-đun 3D cần xóa.")?;
+                let removed = self
+                    .vault
+                    .write()
+                    .map_err(|_| "Lỗi khóa AssetVault.".to_owned())?
+                    .delete_user_3d(id)?;
+                if removed {
+                    self.artwork.reload_from_vault()?;
+                    if let Some(output) = &self.output {
+                        output.set_catalog(&self.artwork.catalog);
+                    }
+                    self.sync_tree();
+                    self.bump();
+                    self.publish_obs();
+                }
+                Ok(self.full_snapshot(Some(if removed {
+                    "Đã xóa mô-đun 3D đã import."
+                } else {
+                    "Không tìm thấy mô-đun 3D để xóa."
+                })))
+            }
             "setTree3d" => {
                 let id = payload["id"].as_str().ok_or("Thiếu mã cây 3D.")?;
                 if !self.artwork.has_tree3d(id) {
@@ -694,9 +738,34 @@ impl Studio {
                 self.project["tree3dId"] = json!(id);
                 self.project["customTree"] = Value::Null;
                 self.project["treeHidden"] = json!(false);
+                // Seed defaults from catalog entry while preserving user's wind/petal prefs if present
+                let cat_defaults = self
+                    .artwork
+                    .items("trees3d")
+                    .iter()
+                    .find(|t| t["id"].as_str() == Some(id))
+                    .and_then(|t| t["defaults"].as_object())
+                    .cloned();
                 if !self.project["tree3dOptions"].is_object() {
-                    self.project["tree3dOptions"] = json!({"spinSpeed": 1.0, "wind": 1.0, "decorations": true});
+                    self.project["tree3dOptions"] = json!({
+                        "BranchGrowth": 5, "FlowerCount": 8000,
+                        "WindEnabled": 1, "WindStrength": 1.0, "WindDirection": 15, "GustFrequency": 3,
+                        "PetalFallEnabled": 1, "PetalDensity": 18, "AnimationSpeed": 1.0, "Bloom": 1.0,
+                        "viewYaw": 0, "viewPitch": 7, "viewZoom": 1.0
+                    });
                 }
+                if let Some(defs) = cat_defaults {
+                    if let Some(tf) = defs.get("TreeForm") {
+                        self.project["tree3dOptions"]["TreeForm"] = tf.clone();
+                    }
+                    for (k, v) in defs {
+                        if self.project["tree3dOptions"].get(&k).is_none() {
+                            self.project["tree3dOptions"][k] = v;
+                        }
+                    }
+                }
+                // Reset per-slot custom offsets when changing tree shape so auto-anchors map cleanly
+                self.project["hangPoints3d"] = json!({});
                 self.sync_tree();
                 self.bump();
                 self.publish_obs();
@@ -710,13 +779,35 @@ impl Studio {
                     self.checkpoint();
                 }
                 if !self.project["tree3dOptions"].is_object() {
-                    self.project["tree3dOptions"] = json!({"spinSpeed": 1.0, "wind": 1.0, "decorations": true});
+                    self.project["tree3dOptions"] = json!({});
                 }
+                const ALLOWED_3D: &[&str] = &[
+                    "TreeForm", "BranchGrowth", "FlowerCount",
+                    "WindEnabled", "WindStrength", "WindDirection", "GustFrequency",
+                    "PetalFallEnabled", "PetalDensity", "AnimationSpeed", "Bloom", "bloomSeq",
+                    "viewYaw", "viewPitch", "viewZoom",
+                ];
                 for (k, v) in fields {
-                    if matches!(k.as_str(), "spinSpeed" | "wind" | "decorations" | "paused") {
+                    if ALLOWED_3D.contains(&k.as_str()) {
                         self.project["tree3dOptions"][k] = v.clone();
                     }
                 }
+                self.bump();
+                self.publish_obs();
+                Ok(self.geometry_sync())
+            }
+            "moveHangPoint3d" => {
+                let slot = payload["slot"].as_u64().ok_or("Thiếu chỉ số điểm bám 3D.")?;
+                let dx = payload["dx"].as_f64().unwrap_or(0.0);
+                let dy = payload["dy"].as_f64().unwrap_or(0.0);
+                let dz = payload["dz"].as_f64().unwrap_or(0.0);
+                if payload["checkpoint"] == true {
+                    self.checkpoint();
+                }
+                if !self.project["hangPoints3d"].is_object() {
+                    self.project["hangPoints3d"] = json!({});
+                }
+                self.project["hangPoints3d"][slot.to_string()] = json!({"dx": dx, "dy": dy, "dz": dz});
                 self.bump();
                 self.publish_obs();
                 Ok(self.geometry_sync())
@@ -726,7 +817,90 @@ impl Studio {
                 self.project["hangPoints3d"] = json!({});
                 self.bump();
                 self.publish_obs();
-                Ok(self.full_snapshot(Some("Đã đặt lại các điểm bám trên cây 3D.")))
+                Ok(self.full_snapshot(Some("Đã tạo lại điểm bám tự động theo cành cây 3D.")))
+            }
+            "addLion3d" => {
+                let current_lions = self.objects().iter().filter(|o| o["type"] == "lion3d").count();
+                if current_lions >= 6 {
+                    return Err("Tối đa 6 Con Lân 3D xuất hiện cùng lúc để giữ hiệu năng mượt 60 FPS.".into());
+                }
+                let actor_id = payload["actorId"].as_str().unwrap_or("lan-do-son");
+                let actor = self
+                    .artwork
+                    .items("actors3d")
+                    .iter()
+                    .find(|a| a["id"].as_str() == Some(actor_id))
+                    .cloned();
+                let module_id = actor
+                    .as_ref()
+                    .and_then(|a| a["moduleId"].as_str())
+                    .unwrap_or("lan-eteru-v4")
+                    .to_owned();
+                let palette = actor
+                    .as_ref()
+                    .and_then(|a| a["defaults"]["palette"].as_u64())
+                    .unwrap_or_else(|| payload["palette"].as_u64().unwrap_or(0));
+                let label = actor
+                    .as_ref()
+                    .and_then(|a| a["vi"].as_str())
+                    .unwrap_or("Lân 3D")
+                    .to_owned();
+                // Spread multiple lions nicely across the stage so they don't overlap on spawn
+                let spawn_positions: &[(f64, f64, f64)] = &[
+                    (1.29, 2.38, -20.0),
+                    (-1.29, 2.38, 20.0),
+                    (0.0, 2.65, 0.0),
+                    (2.15, 1.85, -35.0),
+                    (-2.15, 1.85, 35.0),
+                    (0.0, 1.45, 0.0),
+                ];
+                let (x3d, z3d, yaw_deg) = spawn_positions[current_lions % spawn_positions.len()];
+                let lion_obj = json!({
+                    "type": "lion3d",
+                    "moduleId": module_id,
+                    "actorId": actor_id,
+                    "name": format!("{} #{}", label, current_lions + 1),
+                    "hidden": false,
+                    "locked": false,
+                    "palette": palette,
+                    "x3d": x3d,
+                    "y3d": 0.0,
+                    "z3d": z3d,
+                    "scale3d": 0.282,
+                    "yawDeg": yaw_deg,
+                    "idleClip": 1,
+                    "activeClip": 25,
+                    "loop": true,
+                    "danceSpeed": 1.0,
+                    "force": 1.0,
+                    "headPower": 1.0,
+                    "bounds": 2.1,
+                    "power": true,
+                    "enableUpright": true,
+                    "follow": 1.0,
+                    "travelMode": true,
+                    "fabric": true,
+                    "rigDebug": false,
+                    "faceCameraOnBanner": true,
+                    "couplet": {
+                        "preset": 0,
+                        "line1": "CHÚC MỪNG NĂM MỚI",
+                        "line2": "",
+                        "layout": 0,
+                        "fontScale": 100,
+                        "bgColor": "#b70919",
+                        "textColor": "#ffe383",
+                        "holdSeconds": 3.4,
+                        "holdOpen": false
+                    },
+                    "manualSeq": 0,
+                    "manualAction": ""
+                });
+                let id = self.add_object_internal(lion_obj);
+                self.publish_obs();
+                let mut snap = self.full_snapshot(Some(&format!("Đã thêm {label} #{} vào sân khấu.", current_lions + 1)));
+                snap["selectedTarget"] = json!(format!("object:{id}"));
+                Ok(snap)
             }
             "setCustomTreeFromObject" => {
                 let id = payload["id"].as_u64().ok_or("Thiếu ID lớp ảnh.")?;
@@ -850,6 +1024,31 @@ impl Studio {
                     "shape",
                     "sticker",
                     "banner",
+                    // Lion Dance 3D independent controls (full Dao-Mai-Lan-V4 parity)
+                    "moduleId",
+                    "palette",
+                    "x3d",
+                    "y3d",
+                    "z3d",
+                    "scale3d",
+                    "yawDeg",
+                    "idleClip",
+                    "activeClip",
+                    "loop",
+                    "danceSpeed",
+                    "force",
+                    "headPower",
+                    "bounds",
+                    "power",
+                    "enableUpright",
+                    "follow",
+                    "travelMode",
+                    "fabric",
+                    "rigDebug",
+                    "faceCameraOnBanner",
+                    "couplet",
+                    "manualSeq",
+                    "manualAction",
                 ];
                 for (k, v) in fields {
                     if ALLOWED.contains(&k.as_str()) {
@@ -896,6 +1095,21 @@ impl Studio {
                             obj["hue"] = json!(0);
                             obj["contrast"] = json!(100);
                             obj["glow"] = json!(0);
+                        } else if obj["type"] == "lion3d" {
+                            obj["x3d"] = json!(1.29);
+                            obj["y3d"] = json!(0.0);
+                            obj["z3d"] = json!(2.38);
+                            obj["scale3d"] = json!(0.282);
+                            obj["yawDeg"] = json!(-20.0);
+                            obj["danceSpeed"] = json!(1.0);
+                            obj["force"] = json!(1.0);
+                            obj["headPower"] = json!(1.0);
+                            obj["bounds"] = json!(2.1);
+                            obj["follow"] = json!(1.0);
+                            obj["power"] = json!(true);
+                            obj["enableUpright"] = json!(true);
+                            obj["travelMode"] = json!(true);
+                            obj["fabric"] = json!(true);
                         } else {
                             let default_size = match obj["type"].as_str() {
                                 Some("banner") => 420,
@@ -923,6 +1137,15 @@ impl Studio {
                     return Err("Không tìm thấy đối tượng.".into());
                 };
                 let mut duplicate = self.objects()[index].clone();
+                if duplicate["type"] == "lion3d" {
+                    let current_lions = self.objects().iter().filter(|o| o["type"] == "lion3d").count();
+                    if current_lions >= 6 {
+                        return Err("Tối đa 6 Con Lân 3D xuất hiện cùng lúc.".into());
+                    }
+                    let old_x = project::number(&duplicate, "x3d", 0.0) as f64;
+                    duplicate["x3d"] = json!((if old_x >= 0.0 { old_x - 1.4 } else { old_x + 1.4 }).clamp(-2.8, 2.8));
+                    duplicate["manualSeq"] = json!(0);
+                }
                 if let Some(map) = duplicate.as_object_mut() {
                     map.remove("live");
                     map.remove("liveKey");
@@ -1032,6 +1255,7 @@ impl Studio {
                     "cord",
                     "swingSpeed",
                     "swingIntensity",
+                    "lionRules",
                 ];
                 for (k, v) in fields {
                     if SETTINGS.contains(&k.as_str()) {
@@ -1171,6 +1395,46 @@ impl Studio {
                 self.bump();
                 self.publish_obs();
                 Ok(self.full_snapshot(None))
+            }
+            "saveLionRules" => {
+                let rules = payload["rules"]
+                    .as_array()
+                    .ok_or("Danh sách quy tắc Múa Lân không hợp lệ.")?
+                    .clone();
+                live::ensure(&mut self.project);
+                self.checkpoint();
+                self.project["live"]["lionRules"] = json!(rules);
+                self.bump();
+                self.publish_obs();
+                Ok(self.full_snapshot(Some("Đã lưu quy tắc Múa Lân.")))
+            }
+            "applyTetLionRulePresets" => {
+                live::ensure(&mut self.project);
+                self.checkpoint();
+                self.project["live"]["lionRules"] = json!(live::default_tet_lion_rules());
+                self.bump();
+                self.publish_obs();
+                Ok(self.full_snapshot(Some("Đã áp dụng 4 quy tắc mẫu Múa Lân ngày Tết.")))
+            }
+            "testLionRule" => {
+                let rule_id = payload["ruleId"].as_str().ok_or("Thiếu mã quy tắc cần thử.")?;
+                let has_lion = self.objects().iter().any(|o| o["type"] == "lion3d" && o["hidden"] != true);
+                if !has_lion {
+                    return Err("Hãy thêm ít nhất 1 Con Lân 3D từ Thư viện trước khi thử quy tắc.".into());
+                }
+                if self.live_engine.test_lion_rule(&mut self.project, rule_id, live::now()) {
+                    self.bump();
+                    self.publish_obs();
+                    Ok(self.full_snapshot(Some("Đang chạy thử quy tắc Múa Lân trên sân khấu & OBS…")))
+                } else {
+                    Err("Quy tắc chưa có Con Lân mục tiêu hợp lệ đang hiển thị.".into())
+                }
+            }
+            "clearLionQueue" => {
+                live::clear_lion_runtime(&mut self.project);
+                self.bump();
+                self.publish_obs();
+                Ok(self.full_snapshot(Some("Đã dọn hàng đợi hành động Múa Lân.")))
             }
             "clearLive" => {
                 let test_only = payload["testOnly"].as_bool().unwrap_or(false);

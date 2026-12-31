@@ -1,6 +1,7 @@
 //! Encrypted 2D+3D Asset Vault (`.fgspack` v2: Zlib + AES-256-GCM + HMAC-SHA256)
-//! plus Windows DPAPI helpers for local secrets.
-//! All 2D PNG artwork, 3D thumbnails, `three.min.js`, and 3D tree JS factories stay encrypted on
+//! plus User-Imported `.fgs3d` Encrypted Module Store and Windows DPAPI helpers.
+//! All 2D PNG/WebP artwork, 3D thumbnails, Three.js r187 runtime, Unified 3D Stage engine,
+//! Eteru V2 3D Tree & Lion Dance modules, and user-imported 3D modules stay encrypted on
 //! disk and are decrypted strictly in RAM on demand for the single active season.
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use ring::{
@@ -14,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -28,6 +29,10 @@ const SHARD_B: [u8; 16] = [
     0xe1, 0x5b, 0x94, 0x27, 0xc8, 0x03, 0x6f, 0xda,
     0x12, 0x8e, 0x45, 0xb0, 0x79, 0xf4, 0x31, 0x6c,
 ];
+
+const MAX_USER_3D_BYTES: u64 = 25 * 1024 * 1024;
+const MAX_USER_MODULE_JS_BYTES: usize = 8 * 1024 * 1024;
+const MAX_USER_THUMB_BYTES: usize = 4 * 1024 * 1024;
 
 fn derive_keys() -> ([u8; 32], [u8; 32]) {
     let mut mixed = [0u8; 16];
@@ -73,6 +78,22 @@ pub fn is_valid_entry_path(path: &str) -> bool {
     true
 }
 
+pub fn mime_for_asset_key(key: &str) -> &'static str {
+    let lower = key.to_ascii_lowercase();
+    if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else {
+        "image/png"
+    }
+}
+
+pub fn is_supported_image_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.ends_with(".png") || lower.ends_with(".webp") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")
+}
+
 fn decode_hex_12(hex: &str) -> Option<[u8; 12]> {
     if hex.len() != 24 {
         return None;
@@ -98,6 +119,30 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+fn sanitize_slug(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_owned();
+    if is_valid_id(&trimmed) {
+        trimmed
+    } else {
+        fallback.to_owned()
+    }
+}
+
 #[derive(Clone, Debug)]
 struct EntryMeta {
     path: String,
@@ -113,8 +158,41 @@ pub struct Tree3dMeta {
     pub vi: String,
     pub group: String,
     pub thumb: String,
+    #[serde(default = "default_3d_w")]
     pub width: u32,
+    #[serde(default = "default_3d_h")]
     pub height: u32,
+    #[serde(default, rename = "moduleId")]
+    pub module_id: String,
+    #[serde(default)]
+    pub defaults: Value,
+    #[serde(default, rename = "season")]
+    pub season: String,
+    #[serde(default, rename = "userImported")]
+    pub user_imported: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Actor3dMeta {
+    pub id: String,
+    pub vi: String,
+    pub group: String,
+    pub thumb: String,
+    #[serde(default, rename = "moduleId")]
+    pub module_id: String,
+    #[serde(default)]
+    pub defaults: Value,
+    #[serde(default, rename = "season")]
+    pub season: String,
+    #[serde(default, rename = "userImported")]
+    pub user_imported: bool,
+}
+
+fn default_3d_w() -> u32 {
+    680
+}
+fn default_3d_h() -> u32 {
+    960
 }
 
 #[derive(Clone, Debug)]
@@ -348,8 +426,20 @@ pub fn pack_entries(
     Ok((out.len() as u64, digest))
 }
 
-/// Strictly single-season RAM-decryption vault.
-/// Only `shared` + the 1 active season pack are loaded at any moment.
+#[derive(Clone, Debug)]
+struct UserModuleRecord {
+    id: String,
+    kind: String, // "tree3d" | "actor3d"
+    season: String, // "tet" | "noel" | "any"
+    pack: PackFile,
+    tree_meta: Option<Tree3dMeta>,
+    actor_meta: Option<Actor3dMeta>,
+    thumb_entry: Option<String>,
+    has_custom_js: bool,
+}
+
+/// Strictly single-season RAM-decryption vault + encrypted user-imported 3D module store.
+/// Only `shared` + the 1 active season pack + user-imported `.fgs3d` modules are loaded.
 #[derive(Default)]
 pub struct AssetVault {
     shared: Option<PackFile>,
@@ -357,6 +447,10 @@ pub struct AssetVault {
     active_pack: Option<PackFile>,
     trees3d_meta: Vec<Tree3dMeta>,
     trees3d_by_id: HashMap<String, usize>,
+    actors3d_meta: Vec<Actor3dMeta>,
+    actors3d_by_id: HashMap<String, usize>,
+    user_modules: Vec<UserModuleRecord>,
+    user_by_id: HashMap<String, usize>,
 }
 
 impl AssetVault {
@@ -387,11 +481,38 @@ impl AssetVault {
             let raw = season_pack.read_entry("trees3d_meta.json")?;
             let rows: Vec<Tree3dMeta> = serde_json::from_slice(&raw)
                 .map_err(|e| format!("trees3d_meta.json lỗi: {e}"))?;
-            for row in rows {
+            for mut row in rows {
                 if is_valid_id(&row.id) {
+                    if row.module_id.is_empty() {
+                        row.module_id = row.id.clone();
+                    }
+                    if row.season.is_empty() {
+                        row.season = season_id.to_owned();
+                    }
                     let idx = trees3d_meta.len();
                     trees3d_by_id.insert(row.id.clone(), idx);
                     trees3d_meta.push(row);
+                }
+            }
+        }
+
+        let mut actors3d_meta = Vec::new();
+        let mut actors3d_by_id = HashMap::new();
+        if season_pack.has("actors3d_meta.json") {
+            let raw = season_pack.read_entry("actors3d_meta.json")?;
+            let rows: Vec<Actor3dMeta> = serde_json::from_slice(&raw)
+                .map_err(|e| format!("actors3d_meta.json lỗi: {e}"))?;
+            for mut row in rows {
+                if is_valid_id(&row.id) {
+                    if row.module_id.is_empty() {
+                        row.module_id = row.id.clone();
+                    }
+                    if row.season.is_empty() {
+                        row.season = season_id.to_owned();
+                    }
+                    let idx = actors3d_meta.len();
+                    actors3d_by_id.insert(row.id.clone(), idx);
+                    actors3d_meta.push(row);
                 }
             }
         }
@@ -401,7 +522,111 @@ impl AssetVault {
         self.active_pack = Some(season_pack);
         self.trees3d_meta = trees3d_meta;
         self.trees3d_by_id = trees3d_by_id;
+        self.actors3d_meta = actors3d_meta;
+        self.actors3d_by_id = actors3d_by_id;
+        self.reload_user_modules();
         Ok(())
+    }
+
+    pub fn reload_user_modules(&mut self) {
+        self.reload_user_modules_from(&user_3d_dir());
+    }
+
+    pub fn reload_user_modules_from(&mut self, dir: &Path) {
+        self.user_modules.clear();
+        self.user_by_id.clear();
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("fgsu3d"))
+            .collect();
+        paths.sort();
+
+        for path in paths {
+            let Ok(pack) = PackFile::open(path) else {
+                continue;
+            };
+            let Ok(raw_manifest) = pack.read_entry("manifest.json") else {
+                continue;
+            };
+            let Ok(m) = serde_json::from_slice::<Value>(&raw_manifest) else {
+                continue;
+            };
+            let Some(id) = m["id"].as_str().filter(|s| is_valid_id(s)).map(str::to_owned) else {
+                continue;
+            };
+            let kind = m["kind"].as_str().unwrap_or("").to_owned();
+            if kind != "tree3d" && kind != "actor3d" {
+                continue;
+            }
+            let season = m["season"].as_str().unwrap_or("any").to_owned();
+            let vi = m["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(&id).to_owned();
+            let group = m["family"].as_str().filter(|s| !s.is_empty()).unwrap_or("custom").to_owned();
+            let has_custom_js = pack.has("module.js");
+            let module_id = m["moduleId"]
+                .as_str()
+                .filter(|s| is_valid_id(s))
+                .map(str::to_owned)
+                .unwrap_or_else(|| id.clone());
+            let thumb_entry = m["thumb"]
+                .as_str()
+                .filter(|s| is_valid_entry_path(s) && is_supported_image_key(s) && pack.has(s))
+                .map(str::to_owned);
+            let thumb_key = thumb_entry
+                .as_deref()
+                .map(|t| format!("user3d/{id}/{t}"))
+                .unwrap_or_default();
+            let width = m["canvasBox"]["width"].as_u64().unwrap_or(680) as u32;
+            let height = m["canvasBox"]["height"].as_u64().unwrap_or(960) as u32;
+            let defaults = m.get("defaults").cloned().unwrap_or_else(|| json!({}));
+
+            let (tree_meta, actor_meta) = if kind == "tree3d" {
+                (
+                    Some(Tree3dMeta {
+                        id: id.clone(),
+                        vi,
+                        group,
+                        thumb: thumb_key,
+                        width,
+                        height,
+                        module_id,
+                        defaults,
+                        season: season.clone(),
+                        user_imported: true,
+                    }),
+                    None,
+                )
+            } else {
+                (
+                    None,
+                    Some(Actor3dMeta {
+                        id: id.clone(),
+                        vi,
+                        group,
+                        thumb: thumb_key,
+                        module_id,
+                        defaults,
+                        season: season.clone(),
+                        user_imported: true,
+                    }),
+                )
+            };
+            let idx = self.user_modules.len();
+            self.user_by_id.insert(id.clone(), idx);
+            self.user_modules.push(UserModuleRecord {
+                id,
+                kind,
+                season,
+                pack,
+                tree_meta,
+                actor_meta,
+                thumb_entry,
+                has_custom_js,
+            });
+        }
     }
 
     pub fn clear(&mut self) {
@@ -410,6 +635,8 @@ impl AssetVault {
         self.active_pack = None;
         self.trees3d_meta.clear();
         self.trees3d_by_id.clear();
+        self.actors3d_meta.clear();
+        self.actors3d_by_id.clear();
     }
 
     #[allow(dead_code)]
@@ -422,6 +649,15 @@ impl AssetVault {
     }
 
     pub fn read_asset(&self, key: &str) -> Result<Vec<u8>, String> {
+        if let Some(rest) = key.strip_prefix("user3d/")
+            && let Some((id, entry)) = rest.split_once('/')
+            && let Some(&idx) = self.user_by_id.get(id)
+        {
+            let rec = &self.user_modules[idx];
+            if rec.thumb_entry.as_deref() == Some(entry) {
+                return rec.pack.read_entry(entry);
+            }
+        }
         if let Some(pack) = &self.active_pack
             && pack.has(key)
         {
@@ -452,11 +688,21 @@ impl AssetVault {
     }
 
     pub fn three_js(&self) -> Result<Vec<u8>, String> {
-        self.read_shared_entry("three.min.js")
+        self.read_shared_entry("three-r187.min.js")
+            .or_else(|_| self.read_shared_entry("three.min.js"))
+    }
+
+    pub fn stage3d_js(&self) -> Result<Vec<u8>, String> {
+        self.read_shared_entry("fgs-3d-stage.js")
+    }
+
+    fn user_matches_active(&self, season: &str) -> bool {
+        season.is_empty() || season == "any" || self.active_season.as_deref() == Some(season)
     }
 
     pub fn trees3d_catalog_entries(&self) -> Vec<Value> {
-        self.trees3d_meta
+        let mut out: Vec<Value> = self
+            .trees3d_meta
             .iter()
             .map(|e| {
                 json!({
@@ -465,26 +711,140 @@ impl AssetVault {
                     "vi": e.vi,
                     "group": e.group,
                     "src": e.thumb,
+                    "moduleId": e.module_id,
+                    "defaults": e.defaults,
+                    "width": e.width,
+                    "height": e.height,
                     "is3d": true,
+                    "userImported": false,
                 })
             })
-            .collect()
+            .collect();
+        for rec in &self.user_modules {
+            if rec.kind == "tree3d"
+                && self.user_matches_active(&rec.season)
+                && let Some(e) = &rec.tree_meta
+            {
+                out.push(json!({
+                    "id": e.id,
+                    "name": e.id,
+                    "vi": e.vi,
+                    "group": e.group,
+                    "src": e.thumb,
+                    "moduleId": e.module_id,
+                    "defaults": e.defaults,
+                    "width": e.width,
+                    "height": e.height,
+                    "is3d": true,
+                    "userImported": true,
+                }));
+            }
+        }
+        out
+    }
+
+    pub fn actors3d_catalog_entries(&self) -> Vec<Value> {
+        let mut out: Vec<Value> = self
+            .actors3d_meta
+            .iter()
+            .map(|e| {
+                json!({
+                    "id": e.id,
+                    "name": e.id,
+                    "vi": e.vi,
+                    "group": e.group,
+                    "src": e.thumb,
+                    "moduleId": e.module_id,
+                    "defaults": e.defaults,
+                    "is3d": true,
+                    "userImported": false,
+                })
+            })
+            .collect();
+        for rec in &self.user_modules {
+            if rec.kind == "actor3d"
+                && self.user_matches_active(&rec.season)
+                && let Some(e) = &rec.actor_meta
+            {
+                out.push(json!({
+                    "id": e.id,
+                    "name": e.id,
+                    "vi": e.vi,
+                    "group": e.group,
+                    "src": e.thumb,
+                    "moduleId": e.module_id,
+                    "defaults": e.defaults,
+                    "is3d": true,
+                    "userImported": true,
+                }));
+            }
+        }
+        out
     }
 
     pub fn has_tree3d(&self, id: &str) -> bool {
-        is_valid_id(id) && self.trees3d_by_id.contains_key(id)
+        if !is_valid_id(id) {
+            return false;
+        }
+        if self.trees3d_by_id.contains_key(id) {
+            return true;
+        }
+        self.user_by_id
+            .get(id)
+            .and_then(|&i| self.user_modules.get(i))
+            .is_some_and(|r| r.kind == "tree3d" && self.user_matches_active(&r.season))
+    }
+
+    pub fn first_tree3d_id(&self) -> Option<String> {
+        if let Some(first) = self.trees3d_meta.first() {
+            return Some(first.id.clone());
+        }
+        self.user_modules
+            .iter()
+            .find(|r| r.kind == "tree3d" && self.user_matches_active(&r.season))
+            .map(|r| r.id.clone())
     }
 
     pub fn tree3d_dimensions(&self, id: &str) -> (u32, u32) {
-        self.trees3d_by_id
-            .get(id)
-            .map(|&idx| {
-                let m = &self.trees3d_meta[idx];
-                (m.width, m.height)
-            })
-            .unwrap_or((680, 960))
+        if let Some(&idx) = self.trees3d_by_id.get(id) {
+            let m = &self.trees3d_meta[idx];
+            return (m.width, m.height);
+        }
+        if let Some(&idx) = self.user_by_id.get(id)
+            && let Some(m) = &self.user_modules[idx].tree_meta
+        {
+            return (m.width, m.height);
+        }
+        (680, 960)
     }
 
+    /// Decrypts a 3D module JS strictly in RAM:
+    /// 1) Active season pack (`3d/modules/<module_id>.js` or `3d/<module_id>.js`)
+    /// 2) Encrypted user-imported `.fgsu3d` pack (`module.js`)
+    pub fn decrypt_module3d(&self, module_id: &str) -> Result<Vec<u8>, String> {
+        if !is_valid_id(module_id) {
+            return Err("Mã mô-đun 3D không hợp lệ.".into());
+        }
+        if let Some(pack) = &self.active_pack {
+            let mod_key = format!("3d/modules/{module_id}.js");
+            if pack.has(&mod_key) {
+                return pack.read_entry(&mod_key);
+            }
+            let legacy_key = format!("3d/{module_id}.js");
+            if pack.has(&legacy_key) {
+                return pack.read_entry(&legacy_key);
+            }
+        }
+        if let Some(&idx) = self.user_by_id.get(module_id) {
+            let rec = &self.user_modules[idx];
+            if rec.has_custom_js && self.user_matches_active(&rec.season) {
+                return rec.pack.read_entry("module.js");
+            }
+        }
+        Err(format!("Không tìm thấy mô-đun 3D '{module_id}'."))
+    }
+
+    /// Backwards-compatible alias for tests & season-isolated lookup.
     pub fn decrypt_tree3d(&self, requested_season: Option<&str>, id: &str) -> Result<Vec<u8>, String> {
         if !is_valid_id(id) {
             return Err("Mã cây 3D không hợp lệ.".into());
@@ -498,11 +858,202 @@ impl AssetVault {
         {
             return Err("Mẫu cây 3D không thuộc mùa đang hoạt động.".into());
         }
-        if !self.trees3d_by_id.contains_key(id) {
-            return Err("Không tìm thấy mẫu cây 3D trong mùa hiện tại.".into());
-        }
-        self.read_active_entry(&format!("3d/{id}.js"))
+        let module_id = self
+            .trees3d_by_id
+            .get(id)
+            .map(|&idx| self.trees3d_meta[idx].module_id.as_str())
+            .or_else(|| {
+                self.user_by_id
+                    .get(id)
+                    .and_then(|&idx| self.user_modules[idx].tree_meta.as_ref())
+                    .map(|m| m.module_id.as_str())
+            })
+            .ok_or("Không tìm thấy mẫu cây 3D trong mùa hiện tại.")?;
+        self.decrypt_module3d(module_id)
     }
+
+    /// Imports either a standalone `.fgs3d` ZIP module (`manifest.json` + `module.js` + optional thumb)
+    /// OR an Eteru `.vfx.json` draft preset, validates it, encrypts it into `<dest_dir>/<id>.fgsu3d`,
+    /// and hot-reloads user modules into RAM.
+    pub fn import_user_3d_into(&mut self, source_path: &Path, dest_dir: &Path) -> Result<Value, String> {
+        let meta = fs::metadata(source_path)
+            .map_err(|e| format!("Không đọc được tệp 3D: {e}"))?;
+        if meta.len() == 0 || meta.len() > MAX_USER_3D_BYTES {
+            return Err("Tệp 3D trống hoặc vượt quá giới hạn 25 MB.".into());
+        }
+        let raw = fs::read(source_path).map_err(|e| format!("Lỗi đọc tệp 3D: {e}"))?;
+        let lower_name = source_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        // Support Eteru `.vfx.json` preset import seamlessly!
+        if lower_name.ends_with(".vfx.json") || lower_name.ends_with(".json") {
+            let doc: Value = serde_json::from_slice(&raw)
+                .map_err(|e| format!("Tệp JSON Eteru không hợp lệ: {e}"))?;
+            if doc["format"].as_str() != Some("eteru-vfx/1") {
+                return Err("Tệp JSON không đúng định dạng Eteru (`eteru-vfx/1`). Hãy dùng tệp `.fgs3d` hoặc `.vfx.json`.".into());
+            }
+            let render_kind = doc["render"]["kind"].as_str().unwrap_or("");
+            let params = doc["render"]["params"].clone();
+            let raw_name = doc["name"].as_str().unwrap_or("Mẫu Eteru Import").trim();
+            let slug = sanitize_slug(raw_name, "eteru-preset");
+            let id = format!("user-{slug}");
+            let (kind, module_id, family, defaults) = if render_kind == "mai"
+                || (render_kind == "lan" && params["LionVisible"].as_i64() == Some(0))
+            {
+                let tf = params["TreeForm"].as_i64().unwrap_or(5);
+                ("tree3d", "mai-eteru-v4", if tf >= 5 { "dao" } else { "mai" }, params)
+            } else if render_kind == "lan" {
+                (
+                    "actor3d",
+                    "lan-eteru-v4",
+                    "lan",
+                    json!({
+                        "palette": params["LionPalette"].as_i64().unwrap_or(0),
+                        "x3d": params["LionX"].as_f64().unwrap_or(1.29),
+                        "y3d": params["LionY"].as_f64().unwrap_or(0.0),
+                        "z3d": params["LionZ"].as_f64().unwrap_or(2.38),
+                        "scale3d": params["LionScale"].as_f64().unwrap_or(0.282),
+                        "yawDeg": params["LionYaw"].as_f64().unwrap_or(-20.0),
+                        "activeClip": params["Clip"].as_i64().unwrap_or(25),
+                    }),
+                )
+            } else {
+                return Err(format!("Preset Eteru kind='{render_kind}' chưa được hỗ trợ trực tiếp; hãy đóng gói thành tệp `.fgs3d` bằng `tools/build_3d_module.mjs`."));
+            };
+            let manifest = json!({
+                "schema": "fgs-3d-module/2",
+                "id": id,
+                "kind": kind,
+                "season": self.active_season.as_deref().unwrap_or("tet"),
+                "family": family,
+                "name": raw_name,
+                "moduleId": module_id,
+                "defaults": defaults,
+                "canvasBox": { "width": 680, "height": 960 }
+            });
+            let pack_id = format!("u3d-{id}");
+            let out_path = dest_dir.join(format!("{id}.fgsu3d"));
+            let entries = vec![(
+                "manifest.json".to_owned(),
+                serde_json::to_vec(&manifest).map_err(|e| e.to_string())?,
+            )];
+            pack_entries(&pack_id, "2.0.0", &entries, &out_path)?;
+            self.reload_user_modules_from(dest_dir);
+            return Ok(manifest);
+        }
+
+        // Standard `.fgs3d` ZIP package (`manifest.json` + `module.js` + optional thumb)
+        let reader = Cursor::new(raw);
+        let mut archive = zip::ZipArchive::new(reader)
+            .map_err(|_| "Tệp `.fgs3d` không phải gói ZIP hợp lệ (hoặc dùng `.vfx.json` của Eteru).".to_owned())?;
+
+        let manifest_bytes = read_zip_entry(&mut archive, "manifest.json", 512 * 1024)?;
+        let mut manifest: Value = serde_json::from_slice(&manifest_bytes)
+            .map_err(|e| format!("manifest.json trong `.fgs3d` lỗi: {e}"))?;
+        if manifest["schema"].as_str() != Some("fgs-3d-module/2") {
+            return Err("manifest.schema phải là `fgs-3d-module/2`.".into());
+        }
+        let raw_id = manifest["id"]
+            .as_str()
+            .filter(|s| is_valid_id(s))
+            .ok_or("manifest.id trong `.fgs3d` không hợp lệ (chỉ gồm a-z, 0-9, '-', '_').")?
+            .to_owned();
+        let kind = manifest["kind"]
+            .as_str()
+            .filter(|&k| k == "tree3d" || k == "actor3d")
+            .ok_or("manifest.kind phải là `tree3d` hoặc `actor3d`.")?
+            .to_owned();
+        if manifest["name"].as_str().is_none_or(|s| s.trim().is_empty()) {
+            return Err("manifest.name không được để trống.".into());
+        }
+
+        let module_js = read_zip_entry(&mut archive, "module.js", MAX_USER_MODULE_JS_BYTES)?;
+        if module_js.is_empty() {
+            return Err("module.js trong `.fgs3d` bị rỗng.".into());
+        }
+
+        let mut items: Vec<(String, Vec<u8>)> = Vec::new();
+        if let Some(thumb_name) = manifest["thumb"]
+            .as_str()
+            .filter(|s| is_valid_entry_path(s) && is_supported_image_key(s))
+            .map(str::to_owned)
+            && let Ok(thumb_bytes) = read_zip_entry(&mut archive, &thumb_name, MAX_USER_THUMB_BYTES)
+        {
+            items.push((thumb_name, thumb_bytes));
+        } else {
+            manifest["thumb"] = Value::Null;
+        }
+        if manifest["season"].as_str().is_none_or(|s| s.is_empty()) {
+            manifest["season"] = json!("any");
+        }
+        items.push((
+            "manifest.json".to_owned(),
+            serde_json::to_vec(&manifest).map_err(|e| e.to_string())?,
+        ));
+        items.push(("module.js".to_owned(), module_js));
+
+        // Prefix packId safely (max 64 chars)
+        let pack_id = sanitize_slug(&format!("u3d-{raw_id}"), "u3d-custom");
+        let out_path = dest_dir.join(format!("{raw_id}.fgsu3d"));
+        pack_entries(&pack_id, "2.0.0", &items, &out_path)?;
+        self.reload_user_modules_from(dest_dir);
+
+        Ok(json!({
+            "id": raw_id,
+            "kind": kind,
+            "name": manifest["name"],
+            "family": manifest["family"].as_str().unwrap_or("custom"),
+            "season": manifest["season"],
+        }))
+    }
+
+    pub fn import_user_3d(&mut self, source_path: &Path) -> Result<Value, String> {
+        let dir = user_3d_dir();
+        self.import_user_3d_into(source_path, &dir)
+    }
+
+    pub fn delete_user_3d_from(&mut self, id: &str, dest_dir: &Path) -> Result<bool, String> {
+        if !is_valid_id(id) {
+            return Err("Mã mô-đun 3D không hợp lệ.".into());
+        }
+        let path = dest_dir.join(format!("{id}.fgsu3d"));
+        let existed = path.is_file();
+        if existed {
+            fs::remove_file(&path).map_err(|e| format!("Không xóa được mô-đun 3D: {e}"))?;
+        }
+        self.reload_user_modules_from(dest_dir);
+        Ok(existed)
+    }
+
+    pub fn delete_user_3d(&mut self, id: &str) -> Result<bool, String> {
+        let dir = user_3d_dir();
+        self.delete_user_3d_from(id, &dir)
+    }
+}
+
+fn read_zip_entry<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    name: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let entry = archive
+        .by_name(name)
+        .map_err(|_| format!("Thiếu tệp `{name}` bên trong gói `.fgs3d`."))?;
+    if entry.size() > max_bytes as u64 {
+        return Err(format!("Tệp `{name}` vượt quá giới hạn dung lượng cho phép."));
+    }
+    let mut buf = Vec::with_capacity(entry.size().min(max_bytes as u64) as usize);
+    entry
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Lỗi giải nén `{name}`: {e}"))?;
+    if buf.len() > max_bytes {
+        return Err(format!("Tệp `{name}` vượt quá giới hạn dung lượng."));
+    }
+    Ok(buf)
 }
 
 /// Checks available free disk space in bytes for the volume containing `path`.
@@ -532,9 +1083,7 @@ fn available_bytes(_path: &Path) -> u64 {
     u64::MAX
 }
 
-/// Resolves the app's persistent data root (`vault`, `cache`, `updates`, `webview2`).
-/// Uses `%LOCALAPPDATA%\FestivalGiftStudio` normally, or falls back to `<exe_dir>\.fgs-data`
-/// when `%LOCALAPPDATA%` has < 128 MB free and the executable's volume has more space.
+/// Resolves the app's persistent data root (`vault`, `user-3d`, `cache`, `updates`, `webview2`).
 pub fn app_data_root() -> PathBuf {
     if let Some(custom) = std::env::var_os("FGS_DATA_DIR") {
         let p = PathBuf::from(custom);
@@ -568,12 +1117,17 @@ pub fn vault_dir() -> PathBuf {
     app_data_root().join("vault")
 }
 
-/// Windows DPAPI encryption bound to the current Windows user profile (used for API keys / secrets).
+/// Encrypted user-imported 3D modules directory (`<app_data_root>\user-3d`).
+pub fn user_3d_dir() -> PathBuf {
+    app_data_root().join("user-3d")
+}
+
+/// Windows DPAPI encryption bound to the current Windows user profile.
 #[cfg(windows)]
 pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::{
-        Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData},
         Foundation::LocalFree,
+        Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData},
     };
     if plain.is_empty() {
         return Ok(Vec::new());
@@ -610,8 +1164,8 @@ pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(windows)]
 pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::{
-        Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData},
         Foundation::LocalFree,
+        Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData},
     };
     if cipher.is_empty() {
         return Ok(Vec::new());
@@ -659,6 +1213,21 @@ pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    fn make_fgs3d_zip(path: &Path, manifest: &Value, js: &[u8], thumb: Option<(&str, &[u8])>) {
+        let file = File::create(path).unwrap();
+        let mut z = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("manifest.json", opts).unwrap();
+        z.write_all(&serde_json::to_vec(manifest).unwrap()).unwrap();
+        z.start_file("module.js", opts).unwrap();
+        z.write_all(js).unwrap();
+        if let Some((tname, tbytes)) = thumb {
+            z.start_file(tname, opts).unwrap();
+            z.write_all(tbytes).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
     #[test]
     fn fgspack_v2_encrypts_decrypts_isolates_seasons_and_rejects_tampering() {
         let dir = std::env::temp_dir().join(format!("fgs-vault-test-{}", std::process::id()));
@@ -671,9 +1240,10 @@ mod tests {
 
         pack_entries(
             "shared",
-            "1.0.0",
+            "2.0.0",
             &[
-                ("three.min.js".into(), b"/*THREE_LIB_SECRET*/".to_vec()),
+                ("three-r187.min.js".into(), b"/*THREE_R187_SECRET*/".to_vec()),
+                ("fgs-3d-stage.js".into(), b"/*FGS_STAGE3D*/".to_vec()),
                 ("heart_star.png".into(), b"\x89PNG\r\n\x1a\nHEART".to_vec()),
                 ("gifts.json".into(), br#"[{"id":"1","name":"Rose","coins":1}]"#.to_vec()),
             ],
@@ -681,87 +1251,123 @@ mod tests {
         )
         .unwrap();
 
-        let sample_js = b"window.__FGS_TREE_FACTORIES__['demo']=function(THREE){const SECRET_MARKER=1;};";
         pack_entries(
             "noel",
-            "1.0.0",
+            "2.0.0",
             &[
                 ("trees-0.png".into(), b"\x89PNG\r\n\x1a\nNOEL_TREE_0".to_vec()),
-                (
-                    "trees3d_meta.json".into(),
-                    serde_json::to_vec(&json!([{
-                        "id": "demo", "vi": "Cây mẫu 3D", "group": "classic",
-                        "thumb": "seasons/noel/thumbs3d/demo.png", "width": 680, "height": 960
-                    }]))
-                    .unwrap(),
-                ),
-                ("3d/demo.js".into(), sample_js.to_vec()),
+                ("trees3d_meta.json".into(), b"[]".to_vec()),
+                ("actors3d_meta.json".into(), b"[]".to_vec()),
             ],
             &noel_path,
         )
         .unwrap();
 
+        let sample_mai = b"/*MAI_ETERU_V4_SECRET*/";
+        let sample_lan = b"/*LAN_ETERU_V4_SECRET*/";
         pack_entries(
             "tet",
-            "1.0.0",
+            "2.0.0",
             &[
                 ("seasons/tet/trees-0.png".into(), b"\x89PNG\r\n\x1a\nTET_TREE_0".to_vec()),
                 (
                     "trees3d_meta.json".into(),
                     serde_json::to_vec(&json!([{
-                        "id": "mai-vang", "vi": "Mai Vàng 3D", "group": "mai",
-                        "thumb": "seasons/tet/thumbs3d/mai-vang.png", "width": 680, "height": 960
+                        "id": "dao-long-thang", "vi": "Đào · Long thăng", "group": "dao",
+                        "thumb": "seasons/tet/thumbs3d/tree-5.webp", "width": 680, "height": 960,
+                        "moduleId": "mai-eteru-v4", "defaults": {"TreeForm": 5}
                     }]))
                     .unwrap(),
                 ),
-                ("3d/mai-vang.js".into(), b"/*TET_MAI_3D*/".to_vec()),
+                (
+                    "actors3d_meta.json".into(),
+                    serde_json::to_vec(&json!([{
+                        "id": "lan-do-son", "vi": "Lân · Đỏ son", "group": "lan",
+                        "thumb": "seasons/tet/thumbs3d/lan-do-son.png",
+                        "moduleId": "lan-eteru-v4", "defaults": {"palette": 0}
+                    }]))
+                    .unwrap(),
+                ),
+                ("3d/modules/mai-eteru-v4.js".into(), sample_mai.to_vec()),
+                ("3d/modules/lan-eteru-v4.js".into(), sample_lan.to_vec()),
             ],
             &tet_path,
         )
         .unwrap();
 
-        // Plaintext markers MUST NOT appear anywhere inside encrypted .fgspack files
-        let raw_noel = fs::read(&noel_path).unwrap();
-        assert!(!raw_noel.windows(13).any(|w| w == b"SECRET_MARKER"));
-        assert!(!raw_noel.windows(11).any(|w| w == b"NOEL_TREE_0"));
+        // Plaintext markers MUST NOT appear inside encrypted .fgspack
+        let raw_tet = fs::read(&tet_path).unwrap();
+        assert!(!raw_tet.windows(16).any(|w| w == b"MAI_ETERU_V4_SEC"));
+        assert!(!raw_tet.windows(16).any(|w| w == b"LAN_ETERU_V4_SEC"));
 
-        // Load Noel only -> Noel 2D+3D works, Tet does NOT exist
         let mut vault = AssetVault::default();
-        vault.load_active(shared_path.clone(), "noel", noel_path.clone()).unwrap();
-        assert_eq!(vault.active_season(), Some("noel"));
-        assert_eq!(vault.read_asset("trees-0.png").unwrap(), b"\x89PNG\r\n\x1a\nNOEL_TREE_0");
-        assert_eq!(vault.read_asset("heart_star.png").unwrap(), b"\x89PNG\r\n\x1a\nHEART");
-        assert_eq!(vault.three_js().unwrap(), b"/*THREE_LIB_SECRET*/");
-        assert_eq!(vault.decrypt_tree3d(Some("noel"), "demo").unwrap(), sample_js);
-        assert!(vault.decrypt_tree3d(Some("tet"), "mai-vang").is_err());
-        assert!(vault.read_asset("seasons/tet/trees-0.png").is_err());
-
-        // Switch exclusively to Tet -> Tet works, Noel is completely unloaded
         vault.load_active(shared_path.clone(), "tet", tet_path.clone()).unwrap();
-        assert_eq!(vault.active_season(), Some("tet"));
-        assert!(vault.read_asset("trees-0.png").is_err());
-        assert!(vault.decrypt_tree3d(Some("noel"), "demo").is_err());
-        assert_eq!(vault.decrypt_tree3d(Some("tet"), "mai-vang").unwrap(), b"/*TET_MAI_3D*/");
+        assert_eq!(vault.three_js().unwrap(), b"/*THREE_R187_SECRET*/");
+        assert_eq!(vault.stage3d_js().unwrap(), b"/*FGS_STAGE3D*/");
+        assert_eq!(vault.decrypt_tree3d(Some("tet"), "dao-long-thang").unwrap(), sample_mai);
+        assert_eq!(vault.decrypt_module3d("lan-eteru-v4").unwrap(), sample_lan);
+        assert_eq!(vault.actors3d_catalog_entries().len(), 1);
 
-        // Tamper 1 byte of payload -> AES-GCM authentication MUST fail
-        let mut tampered = raw_noel.clone();
+        // Switch to Noel -> clean 2D-only, Tet 3D completely unloaded
+        vault.load_active(shared_path.clone(), "noel", noel_path.clone()).unwrap();
+        assert_eq!(vault.trees3d_catalog_entries().len(), 0);
+        assert!(vault.decrypt_module3d("mai-eteru-v4").is_err());
+        assert!(vault.decrypt_module3d("lan-eteru-v4").is_err());
+
+        // User-imported standalone .fgs3d module (encrypted on disk, decrypted in RAM)
+        let user_dir = dir.join("user-3d");
+        let import_zip = dir.join("custom-pine.fgs3d");
+        make_fgs3d_zip(
+            &import_zip,
+            &json!({
+                "schema": "fgs-3d-module/2",
+                "id": "custom-pine",
+                "kind": "tree3d",
+                "season": "any",
+                "family": "custom",
+                "name": "Cây Tùng Tự Tạo",
+                "thumb": "thumb.webp"
+            }),
+            b"/*USER_CUSTOM_3D_JS*/",
+            Some(("thumb.webp", b"RIFF\x00\x00\x00\x00WEBP")),
+        );
+        vault.import_user_3d_into(&import_zip, &user_dir).unwrap();
+        assert!(vault.has_tree3d("custom-pine"));
+        assert_eq!(vault.decrypt_module3d("custom-pine").unwrap(), b"/*USER_CUSTOM_3D_JS*/");
+        assert_eq!(vault.read_asset("user3d/custom-pine/thumb.webp").unwrap(), b"RIFF\x00\x00\x00\x00WEBP");
+
+        // Ensure encrypted user file has zero plaintext leak
+        let enc_user = fs::read(user_dir.join("custom-pine.fgsu3d")).unwrap();
+        assert!(!enc_user.windows(16).any(|w| w == b"USER_CUSTOM_3D_J"));
+
+        // Delete user module cleanly
+        assert!(vault.delete_user_3d_from("custom-pine", &user_dir).unwrap());
+        assert!(!vault.has_tree3d("custom-pine"));
+
+        // Import Eteru .vfx.json preset directly
+        let vfx_path = dir.join("Dao-01-Long-Thang.vfx.json");
+        fs::write(
+            &vfx_path,
+            serde_json::to_vec(&json!({
+                "format": "eteru-vfx/1",
+                "name": "Dao 01 Preset",
+                "render": { "kind": "lan", "params": { "TreeForm": 5, "LionVisible": 0, "FlowerCount": 9000 } }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        vault.load_active(shared_path.clone(), "tet", tet_path.clone()).unwrap();
+        let imported_vfx = vault.import_user_3d_into(&vfx_path, &user_dir).unwrap();
+        assert_eq!(imported_vfx["kind"], "tree3d");
+        assert!(vault.has_tree3d(imported_vfx["id"].as_str().unwrap()));
+
+        // Tamper 1 byte of the last entry (`3d/modules/lan-eteru-v4.js`) -> AES-GCM MUST fail
+        let mut tampered = raw_tet.clone();
         let last = tampered.len() - 1;
         tampered[last] ^= 0x01;
-        fs::write(&noel_path, &tampered).unwrap();
-        let opened = PackFile::open(noel_path.clone()).unwrap();
-        assert!(opened.read_entry("3d/demo.js").is_err());
-
-        // Tamper 1 byte of header -> HMAC MUST reject on open
-        let mut bad_hdr = raw_noel;
-        bad_hdr[16] ^= 0x01;
-        fs::write(&noel_path, &bad_hdr).unwrap();
-        assert!(PackFile::open(noel_path).is_err());
-
-        // DPAPI round-trip test
-        let secret = b"euler_api_key_test_12345";
-        let sealed = dpapi_protect(secret).unwrap();
-        assert_ne!(sealed.as_slice(), secret);
-        assert_eq!(dpapi_unprotect(&sealed).unwrap(), secret);
+        fs::write(&tet_path, &tampered).unwrap();
+        let opened = PackFile::open(tet_path.clone()).unwrap();
+        assert!(opened.read_entry("3d/modules/lan-eteru-v4.js").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

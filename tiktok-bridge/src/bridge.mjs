@@ -12,6 +12,8 @@ import {
   normalizeLikeEvent,
   normalizeViewerCount,
   normalizeAvailableGifts,
+  normalizeChatEvent,
+  normalizeSocialEvent,
   formatFriendlyError,
 } from './normalize.mjs';
 
@@ -201,6 +203,24 @@ async function attemptConnect(gen, params) {
     if (gen !== sessionGen) return;
     const data = normalizeLikeEvent(raw);
     if (data) emit({ type: 'like', data });
+  });
+
+  conn.on(WebcastEvent.CHAT, (raw) => {
+    if (gen !== sessionGen) return;
+    const data = normalizeChatEvent(raw);
+    if (data) emit({ type: 'chat', data });
+  });
+
+  conn.on(WebcastEvent.FOLLOW, (raw) => {
+    if (gen !== sessionGen) return;
+    const data = normalizeSocialEvent(raw, 'follow');
+    if (data) emit({ type: 'follow', data });
+  });
+
+  conn.on(WebcastEvent.SHARE, (raw) => {
+    if (gen !== sessionGen) return;
+    const data = normalizeSocialEvent(raw, 'share');
+    if (data) emit({ type: 'share', data });
   });
 
   conn.on(WebcastEvent.ROOM_USER, (raw) => {

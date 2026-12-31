@@ -32,9 +32,11 @@ fn build_catalog_snapshot(catalog: &Value) -> std::io::Result<(Arc<Vec<u8>>, Arc
         "stickers": catalog["stickers"],
         "balls": catalog["balls"],
         "banners": catalog["banners"],
+        "trees3d": catalog["trees3d"],
+        "actors3d": catalog["actors3d"],
     });
     let mut allowed = HashSet::from(["heart_star.png".to_string()]);
-    for group in ["trees", "stickers", "balls", "banners"] {
+    for group in ["trees", "stickers", "balls", "banners", "trees3d", "actors3d"] {
         if let Some(items) = minimal[group].as_array() {
             for item in items {
                 if let Some(source) = item["src"]
@@ -268,6 +270,40 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
                 None => respond(&mut stream, "404 Not Found", "text/plain", b"Not found", ""),
             }
         }
+        "3d/stage.js" => {
+            let (allowed, vault) = {
+                let st = state.lock().unwrap();
+                let ok = st.ready_gate.load(Ordering::Relaxed) && query_token == Some(st.token.as_str());
+                (ok, st.vault.clone())
+            };
+            if !allowed {
+                return respond(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "");
+            }
+            let body = vault.read().ok().and_then(|v| v.stage3d_js().ok());
+            match body {
+                Some(bytes) => respond_nostore(&mut stream, "application/javascript; charset=utf-8", &bytes),
+                None => respond(&mut stream, "404 Not Found", "text/plain", b"Not found", ""),
+            }
+        }
+        file if file.starts_with("3d/module/") && file.ends_with(".js") => {
+            let mod_id = &file[10..file.len() - 3];
+            let (allowed, vault) = {
+                let st = state.lock().unwrap();
+                let ok = st.ready_gate.load(Ordering::Relaxed) && query_token == Some(st.token.as_str());
+                (ok, st.vault.clone())
+            };
+            if !allowed {
+                return respond(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "");
+            }
+            if !crate::vault::is_valid_id(mod_id) {
+                return respond(&mut stream, "404 Not Found", "text/plain", b"Not found", "");
+            }
+            let body = vault.read().ok().and_then(|v| v.decrypt_module3d(mod_id).ok());
+            match body {
+                Some(bytes) => respond_nostore(&mut stream, "application/javascript; charset=utf-8", &bytes),
+                None => respond(&mut stream, "404 Not Found", "text/plain", b"Not found", ""),
+            }
+        }
         file if file.starts_with("3d/tree/") && file.ends_with(".js") => {
             let rest = &file[8..file.len() - 3];
             let (req_season, id) = match rest.split_once('/') {
@@ -310,7 +346,7 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
             }
             let body = vault.read().ok().and_then(|v| v.read_asset(key).ok());
             match body {
-                Some(bytes) => respond_nostore(&mut stream, "image/png", &bytes),
+                Some(bytes) => respond_nostore(&mut stream, crate::vault::mime_for_asset_key(key), &bytes),
                 None => respond(&mut stream, "404 Not Found", "text/plain", b"Not found", ""),
             }
         }
@@ -410,9 +446,10 @@ mod tests {
         let tet = dir.join("tet.fgspack");
         crate::vault::pack_entries(
             "shared",
-            "1.0.0",
+            "2.0.0",
             &[
-                ("three.min.js".into(), b"/*THREE*/".to_vec()),
+                ("three-r187.min.js".into(), b"/*THREE_R187*/".to_vec()),
+                ("fgs-3d-stage.js".into(), b"/*STAGE_3D*/".to_vec()),
                 ("heart_star.png".into(), b"\x89PNG\r\n\x1a\nSTAR".to_vec()),
             ],
             &shared,
@@ -420,28 +457,30 @@ mod tests {
         .unwrap();
         crate::vault::pack_entries(
             "noel",
-            "1.0.0",
+            "2.0.0",
             &[
                 ("trees-0.png".into(), b"\x89PNG\r\n\x1a\nNOEL0".to_vec()),
-                (
-                    "trees3d_meta.json".into(),
-                    serde_json::to_vec(&json!([{"id":"truyen-thong","vi":"Truyền thống","group":"classic","thumb":"t.png","width":680,"height":960}])).unwrap(),
-                ),
-                ("3d/truyen-thong.js".into(), b"/*NOEL_3D*/".to_vec()),
+                ("trees3d_meta.json".into(), b"[]".to_vec()),
+                ("actors3d_meta.json".into(), b"[]".to_vec()),
             ],
             &noel,
         )
         .unwrap();
         crate::vault::pack_entries(
             "tet",
-            "1.0.0",
+            "2.0.0",
             &[
                 ("seasons/tet/trees-0.png".into(), b"\x89PNG\r\n\x1a\nTET0".to_vec()),
                 (
                     "trees3d_meta.json".into(),
-                    serde_json::to_vec(&json!([{"id":"mai-truc-kim","vi":"Mai","group":"mai","thumb":"t.png","width":680,"height":960}])).unwrap(),
+                    serde_json::to_vec(&json!([{"id":"dao-long-thang","vi":"Đào Long thăng","group":"dao","thumb":"seasons/tet/thumbs3d/tree-5.webp","width":680,"height":960,"moduleId":"mai-eteru-v4"}])).unwrap(),
                 ),
-                ("3d/mai-truc-kim.js".into(), b"/*TET_3D*/".to_vec()),
+                (
+                    "actors3d_meta.json".into(),
+                    serde_json::to_vec(&json!([{"id":"lan-do-son","vi":"Lân Đỏ son","group":"lan","thumb":"seasons/tet/thumbs3d/lan-do-son.png","moduleId":"lan-eteru-v4"}])).unwrap(),
+                ),
+                ("3d/modules/mai-eteru-v4.js".into(), b"/*MAI_V4*/".to_vec()),
+                ("3d/modules/lan-eteru-v4.js".into(), b"/*LAN_V4*/".to_vec()),
             ],
             &tet,
         )
@@ -454,8 +493,8 @@ mod tests {
         let output = Output::serve(
             listener,
             vault.clone(),
-            &json!({"trees":[{"src":"trees-0.png"}],"stickers":[],"balls":[],"banners":[]}),
-            &json!({"treeMode":"3d","tree3dId":"truyen-thong"}),
+            &json!({"trees":[{"src":"trees-0.png"}],"stickers":[],"balls":[],"banners":[],"trees3d":[],"actors3d":[]}),
+            &json!({"treeMode":"2d"}),
             gate.clone(),
         )
         .unwrap();
@@ -476,22 +515,25 @@ mod tests {
 
         // 3D requires token + ready_gate
         assert_eq!(client.get(format!("{base}3d/three.min.js")).send().unwrap().status(), 403);
-        let r3 = client.get(format!("{base}3d/tree/noel/truyen-thong.js?t={token}")).send().unwrap();
-        assert_eq!(r3.status(), 200);
-        assert_eq!(r3.text().unwrap(), "/*NOEL_3D*/");
-        // Tet is NOT loaded -> 404
-        assert_eq!(client.get(format!("{base}3d/tree/tet/mai-truc-kim.js?t={token}")).send().unwrap().status(), 404);
+        assert_eq!(client.get(format!("{base}3d/stage.js")).send().unwrap().status(), 403);
+        let stage_ok = client.get(format!("{base}3d/stage.js?t={token}")).send().unwrap();
+        assert_eq!(stage_ok.status(), 200);
+        assert_eq!(stage_ok.text().unwrap(), "/*STAGE_3D*/");
+        // Tet modules NOT loaded during Noel -> 404
+        assert_eq!(client.get(format!("{base}3d/module/mai-eteru-v4.js?t={token}")).send().unwrap().status(), 404);
 
-        // Exclusively switch vault to Tet
+        // Exclusively switch vault to Tet -> both Mai & Lan modules decrypt from RAM
         vault.write().unwrap().load_active(shared, "tet", tet).unwrap();
-        assert_eq!(client.get(format!("{base}3d/tree/noel/truyen-thong.js?t={token}")).send().unwrap().status(), 404);
-        let r_tet = client.get(format!("{base}3d/tree/tet/mai-truc-kim.js?t={token}")).send().unwrap();
-        assert_eq!(r_tet.status(), 200);
-        assert_eq!(r_tet.text().unwrap(), "/*TET_3D*/");
+        let r_mai = client.get(format!("{base}3d/module/mai-eteru-v4.js?t={token}")).send().unwrap();
+        assert_eq!(r_mai.status(), 200);
+        assert_eq!(r_mai.text().unwrap(), "/*MAI_V4*/");
+        let r_lan = client.get(format!("{base}3d/module/lan-eteru-v4.js?t={token}")).send().unwrap();
+        assert_eq!(r_lan.status(), 200);
+        assert_eq!(r_lan.text().unwrap(), "/*LAN_V4*/");
 
         // Gate off -> 403
         gate.store(false, Ordering::Relaxed);
-        assert_eq!(client.get(format!("{base}3d/tree/tet/mai-truc-kim.js?t={token}")).send().unwrap().status(), 403);
+        assert_eq!(client.get(format!("{base}3d/module/lan-eteru-v4.js?t={token}")).send().unwrap().status(), 403);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

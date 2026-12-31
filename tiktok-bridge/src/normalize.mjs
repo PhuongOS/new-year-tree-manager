@@ -129,6 +129,38 @@ export function normalizeViewerCount(raw) {
   return count >= 0 ? count : null;
 }
 
+export function normalizeChatEvent(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const comment = asString(raw.comment ?? raw.content ?? raw.text).trim();
+  if (!comment) return null;
+  const { userId, uniqueId, nickname, avatarUrl } = extractUser(raw);
+  const msgId = asString(raw.common?.msgId ?? raw.msgId ?? raw.msg_id);
+  return {
+    userId: userId || uniqueId,
+    uniqueId,
+    username: uniqueId,
+    nickname,
+    avatarUrl,
+    comment,
+    msgId,
+  };
+}
+
+export function normalizeSocialEvent(raw, kind) {
+  if (!raw || typeof raw !== 'object') return null;
+  const { userId, uniqueId, nickname, avatarUrl } = extractUser(raw);
+  const msgId = asString(raw.common?.msgId ?? raw.msgId ?? raw.msg_id);
+  return {
+    userId: userId || uniqueId,
+    uniqueId,
+    username: uniqueId,
+    nickname,
+    avatarUrl,
+    action: kind,
+    msgId,
+  };
+}
+
 export function normalizeAvailableGifts(raw) {
   const arr = Array.isArray(raw)
     ? raw

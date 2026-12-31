@@ -5,6 +5,8 @@ import {
   normalizeLikeEvent,
   normalizeViewerCount,
   normalizeAvailableGifts,
+  normalizeChatEvent,
+  normalizeSocialEvent,
   formatFriendlyError,
 } from '../src/normalize.mjs';
 
@@ -74,4 +76,30 @@ test('filters availableGifts to valid https artwork entries', () => {
 test('formats Vietnamese error messages accurately', () => {
   assert.match(formatFriendlyError({ name: 'UserOfflineError', message: 'offline' }, 'abc'), /chưa phát LIVE/);
   assert.match(formatFriendlyError({ name: 'SignatureRateLimitError', message: '429' }, 'abc'), /429/);
+});
+
+test('normalizes chat, follow, and share events cleanly', () => {
+  const chat = normalizeChatEvent({
+    comment: '  Chúc mừng năm mới!  ',
+    common: { msgId: 777n },
+    user: { userId: 123n, uniqueId: 'tet_fan', nickname: 'Lan Anh' },
+  });
+  assert.equal(chat.comment, 'Chúc mừng năm mới!');
+  assert.equal(chat.nickname, 'Lan Anh');
+  assert.equal(chat.msgId, '777');
+  assert.equal(normalizeChatEvent({ comment: '   ' }), null);
+
+  const follow = normalizeSocialEvent(
+    { user: { userId: 99n, uniqueId: 'f1', nickname: 'Follower 1' } },
+    'follow',
+  );
+  assert.equal(follow.action, 'follow');
+  assert.equal(follow.nickname, 'Follower 1');
+
+  const share = normalizeSocialEvent(
+    { user: { userId: 88n, uniqueId: 's1', nickname: 'Sharer 1' } },
+    'share',
+  );
+  assert.equal(share.action, 'share');
+  assert.equal(share.nickname, 'Sharer 1');
 });
