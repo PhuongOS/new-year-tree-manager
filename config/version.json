@@ -1,16 +1,14 @@
 {
-  "version": "2.3.0",
-  "releasedAt": "2026-12-31T08:20:21Z",
+  "version": "2.3.1",
+  "releasedAt": "2026-12-31T08:48:16Z",
   "minRequired": "2.0.0",
   "changelog": [
-    "Thiết kế lại toàn bộ giao diện TikTok Đỏ-Đen độ tương phản cao, thu gọn khung xem trước 9:16 và nút Ẩn/Hiện xem trước",
-    "Nâng cấp tab Sự kiện LIVE thành bảng luật 1 dòng hỗ trợ 50-200+ luật, Modal sửa luật 2 cột và kho chọn 100% quà TikTok",
-    "Thêm sự kiện Vào phòng (member_join) cho cả Cây 3D và Lân múa 3D (chống spam, lọc VIP, câu đối {sender})",
-    "Nâng cấp dây treo mềm Bézier bậc 3, con lắc kép đàn hồi và sửa lỗi cho phép đổi kích thước từng quà treo trên cây",
-    "Tích hợp hệ thống kích hoạt bản quyền Pro theo danh sách 500 Key GitHub + khóa phần cứng 1 máy (HWID + DPAPI + Ed25519)"
+    "Tối ưu trình cập nhật tự động: tự chuyển vùng tạm sang ổ đĩa chứa ứng dụng khi ổ C sắp đầy và tự dọn tệp tải sau khi cập nhật",
+    "Thêm chống cache CDN khi kiểm tra phiên bản mới từ GitHub để nhận bản cập nhật tức thì",
+    "Giữ nguyên toàn bộ bản quyền Pro HWID & cấu hình LIVE khi cập nhật giữa các phiên bản"
   ],
-  "downloadUrl": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/releases-bin/FestivalGiftStudio-v2.3.0-win64.zip",
-  "size": 38388989,
-  "sha256": "4ad4d7bc50220f6000d4f2e953b7a07cebebf4d4ccf5f935fac844c2bb6f8f94",
-  "signature": "2C0f+cka3EQkSvIKHPoWESuou6FQ+jUxb1k/aXnJeTS9pMJG2iIZgyXsHkuqcPw0rmaTphhDmEm1x35tSOhBAw=="
+  "downloadUrl": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/releases-bin/FestivalGiftStudio-v2.3.1-win64.zip",
+  "size": 38389704,
+  "sha256": "905e715fceb6f53a70bbbce586b654b8dece96d54aa9f772250670f065bc6e9b",
+  "signature": "W9IvOaYd5PHkhU6Hy+ox2624Qil397tfTB66cSxxQ3TEojtks9lxpDPLLaDYhgfublTdwdLACO5+NmC6I4W+AA=="
 }

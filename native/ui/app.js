@@ -121,7 +121,7 @@ const state = {
   vaultReady: false,
   license: { active: false, tier: 'pro', machineCode: '', keyMask: '', boundAt: '', apiConfigured: false, error: null },
   vaultSync: { phase: 'checking', activeSeason: null, assetVersion: '', percent: 0, downloaded: 0, total: 0, message: 'Đang kiểm tra cấu hình mùa…', source: 'github' },
-  update: { state: 'idle', currentVersion: '2.3.0', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
+  update: { state: 'idle', currentVersion: '2.3.1', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
   catalog: { trees: [], trees3d: [], actors3d: [], stickers: [], banners: [], balls: [], gifts: [] },
   catalogStatus: '',
   project: { name: 'Giáng sinh 2026', seasonId: 'noel', tree: 0, treeScale: 100, treeX: 0, treeY: 0, objects: [], fx: [], live: {} },

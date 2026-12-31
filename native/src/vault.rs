@@ -1059,7 +1059,7 @@ fn read_zip_entry<R: Read + Seek>(
 
 /// Checks available free disk space in bytes for the volume containing `path`.
 #[cfg(windows)]
-fn available_bytes(path: &Path) -> u64 {
+pub fn available_bytes(path: &Path) -> u64 {
     use std::os::windows::ffi::OsStrExt;
     let probe = if path.exists() {
         path.to_path_buf()
@@ -1080,7 +1080,7 @@ fn available_bytes(path: &Path) -> u64 {
 }
 
 #[cfg(not(windows))]
-fn available_bytes(_path: &Path) -> u64 {
+pub fn available_bytes(_path: &Path) -> u64 {
     u64::MAX
 }
 

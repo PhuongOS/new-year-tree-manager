@@ -95,7 +95,22 @@ fn version_url() -> String {
 }
 
 fn updates_dir() -> PathBuf {
-    vault::app_data_root().join("updates")
+    let default_dir = vault::app_data_root().join("updates");
+    const MIN_UPDATE_FREE: u64 = 350 * 1024 * 1024;
+    let default_free = vault::available_bytes(&default_dir);
+    if default_free < MIN_UPDATE_FREE
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let exe_free = vault::available_bytes(exe_dir);
+        if exe_free > default_free {
+            let local_upd = exe_dir.join(".fgs-updates");
+            if fs::create_dir_all(&local_upd).is_ok() {
+                return local_upd;
+            }
+        }
+    }
+    default_dir
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -286,8 +301,15 @@ fn fetch_manifest(client: &reqwest::blocking::Client) -> Result<ReleaseManifest,
         let bytes = fs::read(local).map_err(|e| format!("Không đọc được {local}: {e}"))?;
         return serde_json::from_slice(&bytes).map_err(|e| format!("version.json lỗi: {e}"));
     }
+    let cache_bust = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let sep = if url.contains('?') { '&' } else { '?' };
+    let req_url = format!("{url}{sep}t={cache_bust}");
     let resp = client
-        .get(&url)
+        .get(&req_url)
+        .header("cache-control", "no-cache")
         .send()
         .map_err(|e| format!("Không kiểm tra được bản cập nhật: {e}"))?;
     if !resp.status().is_success() {
@@ -496,6 +518,7 @@ setlocal enabledelayedexpansion\r\n\
 set \"PID={pid}\"\r\n\
 set \"SRC={}\"\r\n\
 set \"DST={}\"\r\n\
+set \"ZIP={}\"\r\n\
 set \"EXE={exe_name}\"\r\n\
 for /L %%i in (1,1,40) do (\r\n\
   tasklist /FI \"PID eq %PID%\" 2>NUL | find \"%PID%\" >NUL\r\n\
@@ -509,6 +532,7 @@ xcopy /E /Y /I \"%SRC%\\*\" \"%DST%\\\" >NUL 2>&1\r\n\
 if errorlevel 1 goto rollback\r\n\
 if not exist \"%DST%\\%EXE%\" goto rollback\r\n\
 del /F /Q \"%DST%\\%EXE%.bak\" >NUL 2>&1\r\n\
+del /F /Q \"%ZIP%\" >NUL 2>&1\r\n\
 start \"\" \"%DST%\\%EXE%\"\r\n\
 rmdir /S /Q \"%SRC%\" >NUL 2>&1\r\n\
 exit /b 0\r\n\
@@ -518,6 +542,7 @@ start \"\" \"%DST%\\%EXE%\"\r\n\
 exit /b 1\r\n",
         staged_root.display(),
         app_dir.display(),
+        zip_path.display(),
     );
     fs::write(&script_path, script).map_err(|e| e.to_string())?;
 
