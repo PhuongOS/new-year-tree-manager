@@ -13,17 +13,17 @@
   "assets": {
     "version": "1.0.0",
     "shared": {
-      "url": "https://github.com/PhuongOS/new-year-tree-manager/releases/download/assets-v1.0.0/shared-v1.0.0.fgspack",
+      "url": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/assets-v1/shared-v1.0.0.fgspack",
       "size": 1350052,
       "sha256": "810f7b74e3290dd1358d4170e53aceff3118307102b18ab396e5e55beb86eee3"
     },
     "noel": {
-      "url": "https://github.com/PhuongOS/new-year-tree-manager/releases/download/assets-v1.0.0/noel-v1.0.0.fgspack",
+      "url": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/assets-v1/noel-v1.0.0.fgspack",
       "size": 31526293,
       "sha256": "3d330f3b47a730871853cd40246b216e8c4d9145bca83a1739a348024f7fe5d0"
     },
     "tet": {
-      "url": "https://github.com/PhuongOS/new-year-tree-manager/releases/download/assets-v1.0.0/tet-v1.0.0.fgspack",
+      "url": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/assets-v1/tet-v1.0.0.fgspack",
       "size": 33414664,
       "sha256": "a35b5f14c3b03f02366d7706a67ffb593034453f61c6270033e06a3132c3c925"
     }
