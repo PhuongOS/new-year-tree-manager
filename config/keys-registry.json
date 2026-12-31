@@ -7,8 +7,13 @@
     "7be86423b5977f14a5ca522da81769f9b2ab3671880d41f47b547b18ecc6e443": {
       "tier": "pro",
       "status": "active",
-      "hwid": null,
-      "boundAt": null
+      "hwid": [
+        "512f9e9845d8d1d396f7ecd79e1a5b236d676ceb318d733b1246024cca2c2be5",
+        "5fa2f25c655b1f9685c6a873ae36b8fe08e8a291ad62dcdb6caaf268aad99b4a",
+        "8ffa7608ab2ddbe3781042163e1115ec44c9ebc14da4d2ec48eb57fa4afc720e",
+        "ce5d2f8ecda4a4d8c22862b6bc12c5a559fcaa2fb13f61dd72cb452d40945689"
+      ],
+      "boundAt": "2026-12-31T08:38:24.702Z"
     },
     "92ab0c1a7e84dca29ee5601a2563488d3e2ff0f39af9ed6e88b742fe05418e22": {
       "tier": "pro",
