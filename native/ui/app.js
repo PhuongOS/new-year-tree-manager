@@ -95,20 +95,30 @@ window.__fgsWindowState = info => {
 
 // --- Application State ---
 const FAVORITES_KEY = 'fgs_favorites_v1';
-const TET_PALETTE_KEY = 'fgs_tet_palette_v1';
+const UI_PREFS_KEY = 'fgs_ui_prefs_v1';
 let favorites = new Set();
-let savedTetPalette = '0';
+let savedUiPrefs = {};
 try {
   const savedFav = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
   if (Array.isArray(savedFav)) favorites = new Set(savedFav);
-  const p = localStorage.getItem(TET_PALETTE_KEY);
-  if (p === '0' || p === '1' || p === '2') savedTetPalette = p;
+  const rawPrefs = JSON.parse(localStorage.getItem(UI_PREFS_KEY) || '{}');
+  if (rawPrefs && typeof rawPrefs === 'object') savedUiPrefs = rawPrefs;
 } catch {}
 function saveFavorites() {
   try { localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites])); } catch {}
 }
-function saveTetPalette(val) {
-  try { localStorage.setItem(TET_PALETTE_KEY, val); } catch {}
+function saveUiPrefs() {
+  try {
+    localStorage.setItem(UI_PREFS_KEY, JSON.stringify({
+      hideSubPreview: !!state.hideSubPreview,
+      treeSubTab: state.treeSubTab,
+      tree3dFilter: state.tree3dFilter,
+      giftSort: state.giftSort,
+      replaceGift: !!state.replaceGift,
+      liveTab: state.liveTab,
+      configSubTab: state.configSubTab,
+    }));
+  } catch {}
 }
 
 const state = {
@@ -121,9 +131,11 @@ const state = {
   vaultReady: false,
   license: { active: false, tier: 'pro', machineCode: '', keyMask: '', boundAt: '', apiConfigured: false, error: null },
   vaultSync: { phase: 'checking', activeSeason: null, assetVersion: '', percent: 0, downloaded: 0, total: 0, message: 'Đang kiểm tra cấu hình mùa…', source: 'github' },
-  update: { state: 'idle', currentVersion: '2.3.1', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
+  update: { state: 'idle', currentVersion: '2.3.2', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
+  autosave: { enabled: true, saving: false, savedAt: 0 },
   catalog: { trees: [], trees3d: [], actors3d: [], stickers: [], banners: [], balls: [], gifts: [] },
   catalogStatus: '',
+  scenarioPacks: [],
   project: { name: 'Giáng sinh 2026', seasonId: 'noel', tree: 0, treeScale: 100, treeX: 0, treeY: 0, objects: [], fx: [], live: {} },
   outputBase: '',
   undo: false,
@@ -131,23 +143,22 @@ const state = {
   mediaBusy: false,
   obs: { connected: false, message: 'OBS · đang tìm…', scenes: [], selected: null, selectedAvailable: false, program: '', collection: '', sourceStatus: '', sourceReady: false, hasOutput: false },
   tiktok: { connected: false, connecting: false, username: '', roomId: '', viewerCount: 0, status: 'Chưa kết nối', error: null, hasApiKey: false, hasSession: false, ttTargetIdc: 'useast5', signUrl: 'https://api.eulerstream.com', connectorVersion: '2.6.0', recentUsernames: [], counts: {}, recent: [], dropped: 0, accepted: 0, ignored: 0, last: '' },
-  // UI-only state
-  page: 'decor',        // 'decor' | 'live' | 'obs'
-  liveTab: 'overview',  // 'overview' | 'config' | 'trees' | 'lions' | 'history'
-  configSubTab: 'hang', // 'hang' | 'display' | 'hearts'
-  palette: 'trees',     // 'trees' | 'actors3d' | 'stickers' | 'banners' | 'balls' | 'gifts'
-  treeSubTab: 'basic',  // 'basic' | '3d'
-  tree3dFilter: 'all',  // 'all' | 'dao' | 'mai' | 'custom'
-  tetPalette: savedTetPalette, // '0' Đỏ Son | '1' Ngọc Bích | '2' Hoàng Kim
+  // UI-only state (restored from localStorage)
+  page: 'decor',
+  liveTab: ['overview', 'config', 'trees', 'lions', 'history'].includes(savedUiPrefs.liveTab) ? savedUiPrefs.liveTab : 'overview',
+  configSubTab: ['hang', 'display', 'hearts'].includes(savedUiPrefs.configSubTab) ? savedUiPrefs.configSubTab : 'hang',
+  palette: 'trees',
+  treeSubTab: savedUiPrefs.treeSubTab === '3d' ? '3d' : 'basic',
+  tree3dFilter: ['all', 'dao', 'mai', 'custom'].includes(savedUiPrefs.tree3dFilter) ? savedUiPrefs.tree3dFilter : 'all',
   assetPage: 0,
   onlyFav: false,
   query: '',
-  giftSort: 0,
-  replaceGift: true,
-  selected: 'tree',     // 'tree' | 'object:<id>' | null
-  inspectorTab: 'props',// 'props' | 'fx'
+  giftSort: Number.isInteger(savedUiPrefs.giftSort) ? savedUiPrefs.giftSort : 0,
+  replaceGift: savedUiPrefs.replaceGift !== undefined ? !!savedUiPrefs.replaceGift : true,
+  selected: 'tree',
+  inspectorTab: 'props',
   preview: false,
-  hideSubPreview: false,
+  hideSubPreview: !!savedUiPrefs.hideSubPreview,
   snap: true,
   hand: false,
   zoom: 1,
@@ -879,6 +890,7 @@ function applySnapshot(snap) {
   if (snap.activeSeason) state.activeSeason = snap.activeSeason;
   if (snap.season) state.season = snap.season;
   if (snap.vaultSync) state.vaultSync = snap.vaultSync;
+  if (snap.autosave) state.autosave = snap.autosave;
   if (snap.update) {
     const prevUpdState = state.update?.state;
     state.update = snap.update;
@@ -891,6 +903,7 @@ function applySnapshot(snap) {
     state.catalog = snap.catalog;
     if (giftPickerRefreshHook) giftPickerRefreshHook();
   }
+  if (Array.isArray(snap.scenarioPacks)) state.scenarioPacks = snap.scenarioPacks;
   if (typeof snap.catalogStatus === 'string') state.catalogStatus = displayMessage(snap.catalogStatus, 'Chưa đồng bộ được danh sách quà.');
   if (typeof snap.outputBase === 'string') state.outputBase = snap.outputBase;
   if (typeof snap.undo === 'boolean') state.undo = snap.undo;
@@ -966,7 +979,6 @@ function updateHistoryButtons() {
   const ok = state.ready;
   byId('undo').disabled = !ok || !state.undo;
   byId('redo').disabled = !ok || !state.redo;
-  byId('open').disabled = !ok;
   byId('save').disabled = !ok;
   byId('project').disabled = !ok;
 }
@@ -1155,6 +1167,22 @@ function renderHeaderStatus() {
       : state.ready
         ? (spec.labels?.displayName || 'Noel')
         : 'Đang đồng bộ…';
+  }
+
+  const asPill = byId('autosave-pill');
+  const asDot = byId('autosave-dot');
+  const asLbl = byId('autosave-label');
+  if (asPill && asDot && asLbl) {
+    const as = state.autosave || {};
+    const saving = state.ready && as.saving === true;
+    asPill.hidden = !state.ready;
+    asPill.classList.toggle('is-saving', saving);
+    asDot.className = saving ? 'dev' : 'online';
+    asLbl.textContent = saving ? 'Đang tự lưu…' : 'Đã tự lưu';
+    const ts = as.savedAt > 0 ? new Date(as.savedAt).toLocaleTimeString('vi-VN') : '';
+    asPill.title = ts
+      ? `Tự động lưu toàn bộ cài đặt lúc ${ts}`
+      : 'Tự động lưu mọi cài đặt & sân khấu';
   }
 
   const updDot = byId('update-dot');
@@ -3676,6 +3704,83 @@ function openRuleModal(initialRule, isTree, onSave) {
   if (!dlg.open) dlg.showModal();
 }
 
+function openScenarioModal(initialScope = 'all') {
+  const dlg = byId('scenario-modal');
+  if (!dlg) return;
+  const packs = Array.isArray(state.scenarioPacks) ? state.scenarioPacks : [];
+  let scopeTab = ['all', 'combo', 'trees', 'lions'].includes(initialScope) ? initialScope : 'all';
+  let applyMode = 'replace';
+  let setupStage = true;
+
+  const paint = () => {
+    const visible = packs.filter(p => {
+      if (scopeTab === 'all') return true;
+      if (scopeTab === 'trees') return p.scope === 'trees' || p.scope === 'combo';
+      if (scopeTab === 'lions') return p.scope === 'lions' || p.scope === 'combo';
+      return p.scope === scopeTab;
+    });
+    const scopeLabel = s => s === 'combo' ? 'Trọn bộ Cây + Lân' : s === 'trees' ? 'Cây 3D' : 'Con Lân 3D';
+    const cardsHtml = visible.map(p => `
+      <div class="sc-card${p.recommended ? ' rec' : ''}${p.scope === 'combo' ? ' span-2' : ''}">
+        <div class="sc-card-head">
+          <span class="sc-badge ${esc(p.scope)}">${scopeLabel(p.scope)}</span>
+          ${p.recommended ? '<span class="sc-badge rec">★ Khuyên dùng</span>' : ''}
+          <span class="ws-muted" style="margin-left:auto">${fmtNum(p.count)} luật sẵn</span>
+        </div>
+        <h3 class="sc-card-title">${esc(p.title)}</h3>
+        <p class="sc-card-desc">${esc(p.desc)}</p>
+        <div class="sc-tags">${(p.tags || []).map(t => `<span>${esc(t)}</span>`).join('')}</div>
+        <div class="sc-card-foot">
+          <span class="ws-muted">Tự động lưu lại sau khi áp dụng</span>
+          <button type="button" class="primary" data-sc-apply="${esc(p.id)}">${icon('wand-sparkles')} Áp dụng ngay</button>
+        </div>
+      </div>`).join('');
+
+    dlg.innerHTML = `
+      <div class="ws-row">
+        <h2>${icon('wand-sparkles')} Thư viện Kịch bản sẵn (Bấm là dùng ngay)</h2>
+        <button type="button" id="sc-close">Đóng</button>
+      </div>
+      <div class="sc-tabs">
+        <button type="button" data-sc-tab="all" class="${scopeTab === 'all' ? 'active' : ''}">Tất cả (${packs.length})</button>
+        <button type="button" data-sc-tab="combo" class="${scopeTab === 'combo' ? 'active' : ''}">Trọn bộ Cây + Lân</button>
+        <button type="button" data-sc-tab="trees" class="${scopeTab === 'trees' ? 'active' : ''}">Kịch bản Cây 3D</button>
+        <button type="button" data-sc-tab="lions" class="${scopeTab === 'lions' ? 'active' : ''}">Kịch bản Con Lân 3D</button>
+      </div>
+      <div class="sc-bar">
+        <div class="ws-row-wrap">
+          <span class="ws-muted">Cách áp dụng:</span>
+          <select id="sc-mode" class="ws-select" style="width:230px">
+            <option value="replace"${applyMode === 'replace' ? ' selected' : ''}>Thay thế luật trong nhóm này (gọn)</option>
+            <option value="merge"${applyMode === 'merge' ? ' selected' : ''}>Gộp thêm vào luật đang có</option>
+          </select>
+        </div>
+        <label class="sc-check">
+          <input type="checkbox" id="sc-stage"${setupStage ? ' checked' : ''}>
+          <span>Tự đặt Cây 3D &amp; Lân 3D lên sân khấu nếu chưa có</span>
+        </label>
+      </div>
+      <div class="sc-grid">${cardsHtml || '<div class="ws-muted">Không có kịch bản phù hợp.</div>'}</div>`;
+
+    dlg.querySelector('#sc-close').onclick = () => dlg.close();
+    dlg.querySelector('#sc-mode').onchange = e => { applyMode = e.target.value; };
+    dlg.querySelector('#sc-stage').onchange = e => { setupStage = e.target.checked; };
+    dlg.querySelectorAll('[data-sc-tab]').forEach(btn => {
+      btn.onclick = () => { scopeTab = btn.dataset.scTab; paint(); };
+    });
+    dlg.querySelectorAll('[data-sc-apply]').forEach(btn => {
+      btn.onclick = async () => {
+        const packId = btn.dataset.scApply;
+        dlg.close();
+        await runCmd('applyScenarioPack', { packId, mode: applyMode, setupStage });
+      };
+    });
+  };
+
+  paint();
+  if (!dlg.open) dlg.showModal();
+}
+
 function renderLiveWorkspace(ws) {
   const ruleTab = state.liveTab === 'trees' || state.liveTab === 'lions';
   const isTree = state.liveTab === 'trees';
@@ -3748,11 +3853,12 @@ function renderLiveWorkspace(ws) {
       </div>
       <div class="ws-card">
         <div class="ws-row">
-          <h3>${icon('sparkles')} Thử quà và hiệu ứng 3D</h3>
+          <h3>${icon('sparkles')} Thử quà và kịch bản 3D nhanh</h3>
           <div class="ws-row-wrap">
-            <button id="sync-tt-gifts">${icon('refresh-cw')} Đồng bộ quà TikTok (${fmtNum((state.catalog?.gifts || []).length)})</button>
-            <button data-ltab="trees">${icon('trees')} Luật cây 3D</button>
-            <button data-ltab="lions">${icon('crown')} Luật Lân múa</button>
+            <button id="open-scenarios-ov" class="primary">${icon('wand-sparkles')} Kịch bản sẵn (Cây + Lân)</button>
+            <button id="sync-tt-gifts">${icon('refresh-cw')} Đồng bộ quà (${fmtNum((state.catalog?.gifts || []).length)})</button>
+            <button data-ltab="trees">${icon('trees')} Cây 3D</button>
+            <button data-ltab="lions">${icon('crown')} Lân múa</button>
           </div>
         </div>
         <div class="ws-muted">Xem trước quà treo, dây mềm, combo và hiệu ứng mốc tim trực tiếp trên khung 9:16 và OBS.</div>
@@ -3994,7 +4100,7 @@ function renderLiveWorkspace(ws) {
           <option value="off"${rf.status === 'off' ? ' selected' : ''}>Đang tắt</option>
         </select>
         <button type="button" id="lr-add" class="primary">${icon('plus')} Thêm luật</button>
-        <button type="button" id="lr-preset">${icon('wand-sparkles')} Luật mẫu</button>
+        <button type="button" id="lr-preset">${icon('wand-sparkles')} Kịch bản sẵn</button>
         <button type="button" id="lr-clear-q">${isTree ? 'Dừng hiệu ứng' : 'Dừng múa'}</button>
       </div>
       <div class="rules-pills">${pillsHtml}</div>
@@ -4013,9 +4119,12 @@ function renderLiveWorkspace(ws) {
         ${rows.length ? rows.map(historyRowHtml).join('') : '<div class="ws-muted">Chưa có sự kiện nào trong phiên này.</div>'}
       </div>
       <div class="ws-card">
-        <h3>${icon('trash-2')} Dọn cảnh LIVE</h3>
-        <div class="ws-muted">Xóa toàn bộ quà LIVE khỏi cây, vẫn giữ nguyên trang trí thủ công và tổng tim.</div>
-        <div><button id="clear-all-live" class="btn-danger">${icon('trash-2')} Dọn quà LIVE</button></div>
+        <h3>${icon('trash-2')} Dọn cảnh LIVE &amp; Đặt lại mặc định</h3>
+        <div class="ws-muted">Ứng dụng luôn tự động lưu lại toàn bộ cảnh trang trí, Cây 3D, Con Lân và luật LIVE mỗi khi bạn chỉnh sửa. Bạn có thể dọn nhanh quà LIVE hoặc đưa sân khấu về mặc định tại đây.</div>
+        <div class="ws-row-wrap">
+          <button id="clear-all-live" class="btn-danger">${icon('trash-2')} Dọn quà LIVE</button>
+          <button id="reset-workspace-btn">${icon('rotate-ccw')} Cảnh mặc định</button>
+        </div>
       </div>
       <div class="ws-card">
         <details>
@@ -4046,15 +4155,23 @@ function renderLiveWorkspace(ws) {
 
   ws.querySelector('#toggle-sub-preview')?.addEventListener('click', () => {
     state.hideSubPreview = !state.hideSubPreview;
+    saveUiPrefs();
     updateVaultGate();
     renderWorkspaceIfChanged(true);
     requestAnimationFrame(() => layoutBoard());
   });
   ws.querySelectorAll('[data-ltab]').forEach(btn => {
-    btn.onclick = () => { state.liveTab = btn.dataset.ltab; renderWorkspaceIfChanged(true); };
+    btn.onclick = () => { state.liveTab = btn.dataset.ltab; saveUiPrefs(); renderWorkspaceIfChanged(true); };
   });
   ws.querySelectorAll('[data-csub]').forEach(btn => {
-    btn.onclick = () => { state.liveTab = 'config'; state.configSubTab = btn.dataset.csub; renderWorkspaceIfChanged(true); };
+    btn.onclick = () => { state.liveTab = 'config'; state.configSubTab = btn.dataset.csub; saveUiPrefs(); renderWorkspaceIfChanged(true); };
+  });
+  ws.querySelector('#open-scenarios-ov')?.addEventListener('click', () => openScenarioModal('all'));
+  ws.querySelector('#reset-workspace-btn')?.addEventListener('click', () => {
+    modal('Đặt lại cảnh mặc định', 'Chọn mức đặt lại cho chủ đề hiện tại:', {
+      'Đặt lại cảnh (giữ luật LIVE)': () => runCmd('resetWorkspace', { keepLiveSettings: true }),
+      'Đặt lại toàn bộ': () => runCmd('resetWorkspace', { keepLiveSettings: false }),
+    });
   });
 
   const userInput = ws.querySelector('#tt-username');
@@ -4245,7 +4362,7 @@ function renderLiveWorkspace(ws) {
       if (andTest) runCmd('testLionRule', { ruleId: savedRule.id, target: state.liveTab });
     });
   });
-  ws.querySelector('#lr-preset')?.addEventListener('click', () => runCmd('applyTetLionRulePresets', { target: state.liveTab, event: rf.event === 'all' ? 'gift_coins' : rf.event }));
+  ws.querySelector('#lr-preset')?.addEventListener('click', () => openScenarioModal(state.liveTab));
   ws.querySelector('#lr-clear-q')?.addEventListener('click', () => runCmd('clearLionQueue', { target: state.liveTab }));
 
   ws.querySelectorAll('[data-r-toggle]').forEach(chk => {
@@ -4494,8 +4611,7 @@ byId('project').onclick = () => {
 };
 byId('undo').onclick = () => runCmd('undo');
 byId('redo').onclick = () => runCmd('redo');
-byId('open').onclick = () => runCmd('openProject');
-byId('save').onclick = () => runCmd('saveProject');
+byId('save').onclick = () => { saveUiPrefs(); runCmd('saveNow'); };
 byId('full').onclick = () => fire('winFullscreen');
 byId('win-min').onclick = () => fire('winMinimize');
 byId('win-max').onclick = () => fire('winMaximize');
@@ -4536,6 +4652,7 @@ byId('tree-subtabs').querySelectorAll('button[data-tsub]').forEach(btn => {
   btn.onclick = () => {
     state.treeSubTab = btn.dataset.tsub;
     state.assetPage = 0;
+    saveUiPrefs();
     renderLibrary();
   };
 });
@@ -4543,6 +4660,7 @@ byId('tree3d-filters')?.querySelectorAll('button[data-tgrp]').forEach(btn => {
   btn.onclick = () => {
     state.tree3dFilter = btn.dataset.tgrp;
     state.assetPage = 0;
+    saveUiPrefs();
     renderLibrary();
   };
 });
@@ -4555,8 +4673,10 @@ byId('upload').onclick = () => runCmd('importMedia');
 byId('jar').onclick = () => runCmd('addObject', {
   object: { type: 'heartjar', name: 'Hũ sao', x: 510, y: 1030, size: 200, enabled: true },
 });
-byId('gift-sort').onchange = e => { state.giftSort = Number(e.target.value); state.assetPage = 0; renderLibrary(); };
-byId('replace-gift').onchange = e => { state.replaceGift = e.target.checked; };
+byId('gift-sort').value = String(state.giftSort);
+byId('replace-gift').checked = state.replaceGift;
+byId('gift-sort').onchange = e => { state.giftSort = Number(e.target.value); state.assetPage = 0; saveUiPrefs(); renderLibrary(); };
+byId('replace-gift').onchange = e => { state.replaceGift = e.target.checked; saveUiPrefs(); };
 byId('refresh-vault').onclick = () => {
   if (state.palette === 'gifts') runCmd('refreshTikTokGifts');
   else runCmd('vaultRefresh');
@@ -4601,13 +4721,12 @@ byId('del').onclick = () => { const o = selectedObject(); if (o && !o.locked) ru
 
 // Keyboard shortcuts
 window.addEventListener('keydown', e => {
-  if (byId('modal').open || byId('rule-modal')?.open || byId('gift-picker-modal')?.open || byId('license-modal')?.open || byId('update-modal')?.open || e.target.matches('input, select, textarea')) return;
+  if (byId('modal').open || byId('rule-modal')?.open || byId('gift-picker-modal')?.open || byId('scenario-modal')?.open || byId('license-modal')?.open || byId('update-modal')?.open || e.target.matches('input, select, textarea')) return;
   if (e.ctrlKey || e.metaKey) {
     const k = e.key.toLowerCase();
     if (k === 'z') { e.preventDefault(); runCmd(e.shiftKey ? 'redo' : 'undo'); return; }
     if (k === 'y') { e.preventDefault(); runCmd('redo'); return; }
-    if (k === 's') { e.preventDefault(); runCmd('saveProject'); return; }
-    if (k === 'o') { e.preventDefault(); runCmd('openProject'); return; }
+    if (k === 's') { e.preventDefault(); saveUiPrefs(); runCmd('saveNow'); return; }
     if (k === 'd') { e.preventDefault(); byId('copy').click(); return; }
   }
   if (e.key === 'Delete') { byId('del').click(); return; }

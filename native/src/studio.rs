@@ -59,11 +59,15 @@ pub struct Studio {
     pub vault: Arc<RwLock<AssetVault>>,
     pub ready_gate: Arc<AtomicBool>,
     vault_ready: bool,
+    autosave_loaded: bool,
     pub project: Value,
     undo: Vec<Value>,
     redo: Vec<Value>,
     live_preferences: String,
     live_saved_at: Instant,
+    saved_rev: u64,
+    autosave_last_at: Instant,
+    autosave_saved_ms: u64,
     catalog_status: String,
     media_reply: Option<mpsc::Receiver<Result<Value, String>>>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -116,11 +120,15 @@ impl Studio {
             vault,
             ready_gate,
             vault_ready: false,
+            autosave_loaded: false,
             project: initial_project,
             undo: Vec::new(),
             redo: Vec::new(),
             live_preferences: String::new(),
             live_saved_at: Instant::now(),
+            saved_rev: 1,
+            autosave_last_at: Instant::now(),
+            autosave_saved_ms: 0,
             catalog_status: "Đang tải kho tài nguyên mã hóa…".into(),
             media_reply: None,
             wake,
@@ -152,6 +160,154 @@ impl Studio {
 
     fn bump(&mut self) {
         self.rev = self.rev.wrapping_add(1);
+    }
+
+    pub fn flush_autosave(&mut self) {
+        if !self.vault_ready || !self.autosave_loaded {
+            return;
+        }
+        if project::save_autosave_atomic(&self.project).is_ok() {
+            self.saved_rev = self.rev;
+            self.autosave_last_at = Instant::now();
+            self.autosave_saved_ms = live::now();
+        }
+        let prefs = live::sanitized(&self.project)["live"].to_string();
+        if prefs != self.live_preferences && live::save_preferences(&self.project).is_ok() {
+            self.live_preferences = prefs;
+            self.live_saved_at = Instant::now();
+        }
+    }
+
+    fn autosave_json(&self) -> Value {
+        json!({
+            "enabled": true,
+            "saving": self.autosave_loaded && self.rev != self.saved_rev,
+            "savedAt": self.autosave_saved_ms,
+        })
+    }
+
+    fn ensure_default_tree3d(&mut self) {
+        if self.project["treeMode"].as_str() == Some("3d")
+            && self.project["tree3dId"]
+                .as_str()
+                .is_some_and(|id| self.artwork.has_tree3d(id))
+        {
+            return;
+        }
+        let preferred = if self.artwork.has_tree3d("dao-long-thang") {
+            Some("dao-long-thang".to_owned())
+        } else {
+            self.artwork
+                .items("trees3d")
+                .first()
+                .and_then(|t| t["id"].as_str().map(str::to_owned))
+        };
+        let Some(id) = preferred else { return };
+        let cat_defaults = self
+            .artwork
+            .items("trees3d")
+            .iter()
+            .find(|t| t["id"].as_str() == Some(id.as_str()))
+            .and_then(|t| t["defaults"].as_object())
+            .cloned();
+        self.project["treeMode"] = json!("3d");
+        self.project["tree3dId"] = json!(id);
+        self.project["customTree"] = Value::Null;
+        self.project["treeHidden"] = json!(false);
+        if !self.project["tree3dOptions"].is_object() {
+            self.project["tree3dOptions"] = json!({
+                "BranchGrowth": 5, "FlowerCount": 8000,
+                "WindEnabled": 1, "WindStrength": 1.0, "WindDirection": 15, "GustFrequency": 3,
+                "PetalFallEnabled": 1, "PetalDensity": 18, "AnimationSpeed": 1.0, "Bloom": 1.0,
+                "viewYaw": 0, "viewPitch": 7, "viewZoom": 1.0
+            });
+        }
+        if let Some(defs) = cat_defaults {
+            for (k, v) in defs {
+                if k == "TreeForm" || self.project["tree3dOptions"].get(&k).is_none() {
+                    self.project["tree3dOptions"][k] = v;
+                }
+            }
+        }
+    }
+
+    fn spawn_lion3d_internal(&mut self, actor_id: &str, fallback_palette: Option<u64>) -> Result<(u64, String, usize), String> {
+        let current_lions = self.objects().iter().filter(|o| o["type"] == "lion3d").count();
+        if current_lions >= 6 {
+            return Err("Tối đa 6 Con Lân 3D xuất hiện cùng lúc.".into());
+        }
+        let actor = self
+            .artwork
+            .items("actors3d")
+            .iter()
+            .find(|a| a["id"].as_str() == Some(actor_id))
+            .cloned();
+        let module_id = actor
+            .as_ref()
+            .and_then(|a| a["moduleId"].as_str())
+            .unwrap_or("lan-eteru-v4")
+            .to_owned();
+        let palette = actor
+            .as_ref()
+            .and_then(|a| a["defaults"]["palette"].as_u64())
+            .unwrap_or_else(|| fallback_palette.unwrap_or(0));
+        let label = actor
+            .as_ref()
+            .and_then(|a| a["vi"].as_str())
+            .unwrap_or("Lân 3D")
+            .to_owned();
+        let spawn_positions: &[(f64, f64, f64)] = &[
+            (1.29, 2.38, -20.0),
+            (-1.29, 2.38, 20.0),
+            (0.0, 2.65, 0.0),
+            (2.15, 1.85, -35.0),
+            (-2.15, 1.85, 35.0),
+            (0.0, 1.45, 0.0),
+        ];
+        let (x3d, z3d, yaw_deg) = spawn_positions[current_lions % spawn_positions.len()];
+        let lion_obj = json!({
+            "type": "lion3d",
+            "moduleId": module_id,
+            "actorId": actor_id,
+            "name": format!("{} #{}", label, current_lions + 1),
+            "hidden": false,
+            "locked": false,
+            "palette": palette,
+            "x3d": x3d,
+            "y3d": 0.0,
+            "z3d": z3d,
+            "scale3d": 0.282,
+            "yawDeg": yaw_deg,
+            "idleClip": 1,
+            "activeClip": 25,
+            "loop": true,
+            "danceSpeed": 1.0,
+            "force": 1.0,
+            "headPower": 1.0,
+            "bounds": 2.1,
+            "power": true,
+            "enableUpright": true,
+            "follow": 1.0,
+            "travelMode": true,
+            "fabric": true,
+            "rigDebug": false,
+            "faceCameraOnBanner": true,
+            "couplet": {
+                "preset": 0,
+                "line1": "CHÚC MỪNG NĂM MỚI",
+                "line2": "",
+                "layout": 0,
+                "fontScale": 100,
+                "bgColor": "#b70919",
+                "textColor": "#ffe383",
+                "holdSeconds": 3.4,
+                "holdOpen": false
+            },
+            "manualSeq": 0,
+            "manualAction": ""
+        });
+        let id = self.add_object_internal(lion_obj);
+        Ok((id, label, current_lions + 1))
     }
 
     fn checkpoint(&mut self) {
@@ -272,8 +428,10 @@ impl Studio {
             "season": self.active_season_json(),
             "vaultSync": self.remote.snapshot_json(),
             "update": self.updater.snapshot_json(),
+            "autosave": self.autosave_json(),
             "catalog": self.artwork.catalog,
             "catalogStatus": self.catalog_status,
+            "scenarioPacks": live::scenario_packs_catalog(),
             "project": self.project,
             "outputBase": self.output_base(),
             "undo": !self.undo.is_empty(),
@@ -298,6 +456,7 @@ impl Studio {
             "season": self.active_season_json(),
             "vaultSync": self.remote.snapshot_json(),
             "update": self.updater.snapshot_json(),
+            "autosave": self.autosave_json(),
             "catalogStatus": self.catalog_status,
             "mediaBusy": self.media_reply.is_some(),
             "obs": self.obs_json(),
@@ -374,15 +533,29 @@ impl Studio {
                                 self.vault_ready = true;
                                 self.update_ready_gate();
                                 if !was_vault_ready || prev_season != season_id {
-                                    let _ = live::save_preferences(&self.project);
-                                    let mut fresh = project::blank_for_season(&season_id);
-                                    live::restore_preferences(&mut fresh);
-                                    live::separate_project_rules(&mut fresh);
-                                    self.project = fresh;
+                                    if self.autosave_loaded && prev_season != season_id {
+                                        self.flush_autosave();
+                                    }
+                                    let restored = project::load_autosave_for_season(
+                                        &season_id,
+                                        |sid| self.artwork.tree_count(sid).unwrap_or(0),
+                                        |id| self.artwork.has_tree3d(id),
+                                    );
+                                    let next_project = match restored {
+                                        Some(saved) => saved,
+                                        None => {
+                                            let mut fresh = project::blank_for_season(&season_id);
+                                            live::restore_preferences(&mut fresh);
+                                            live::separate_project_rules(&mut fresh);
+                                            fresh
+                                        }
+                                    };
+                                    self.project = next_project;
+                                    self.autosave_loaded = true;
                                     self.undo.clear();
                                     self.redo.clear();
                                     self.live_engine.reset();
-                                    self.live_preferences.clear();
+                                    self.live_preferences = live::sanitized(&self.project)["live"].to_string();
                                 }
                                 let gift_cnt = self.artwork.items("gifts").len();
                                 let t3d_cnt = self.artwork.items("trees3d").len();
@@ -394,6 +567,7 @@ impl Studio {
                                 }
                                 self.sync_tree();
                                 self.bump();
+                                self.saved_rev = self.rev;
                                 project_dirty = true;
                                 catalog_updated = true;
                                 if was_vault_ready && prev_season != season_id {
@@ -494,21 +668,26 @@ impl Studio {
                 self.bump();
             }
 
-            let preferences = live::sanitized(&self.project)["live"].to_string();
-            if preferences != self.live_preferences && self.live_saved_at.elapsed().as_secs() >= 1 {
-                if live::save_preferences(&self.project).is_ok() {
-                    self.live_preferences = preferences;
-                }
-                self.live_saved_at = Instant::now();
+            if self.autosave_loaded
+                && self.rev != self.saved_rev
+                && self.autosave_last_at.elapsed().as_millis() >= 350
+            {
+                self.flush_autosave();
             }
+        }
+
+        if self.updater.should_exit_for_update() {
+            self.flush_autosave();
         }
 
         self.publish_obs();
 
         let sig = format!(
-            "{}:{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}",
             ready,
             self.vault_ready,
+            self.rev == self.saved_rev,
+            self.autosave_saved_ms,
             self.license.snapshot_json(),
             self.remote.snapshot_json(),
             self.updater.snapshot_json(),
@@ -696,6 +875,10 @@ impl Studio {
                 self.bump();
                 self.publish_obs();
                 Ok(self.full_snapshot(Some(&format!("Đã mở {}", path.display()))))
+            }
+            "saveNow" => {
+                self.flush_autosave();
+                Ok(self.status_snapshot(Some("Đã lưu toàn bộ cài đặt & sân khấu.")))
             }
             "saveProject" => {
                 let Some(path) = dialog::choose_file(true, false) else {
@@ -891,85 +1074,12 @@ impl Studio {
                 Ok(self.full_snapshot(Some("Đã tạo lại điểm bám tự động theo cành cây 3D.")))
             }
             "addLion3d" => {
-                let current_lions = self.objects().iter().filter(|o| o["type"] == "lion3d").count();
-                if current_lions >= 6 {
-                    return Err("Tối đa 6 Con Lân 3D xuất hiện cùng lúc.".into());
-                }
                 let actor_id = payload["actorId"].as_str().unwrap_or("lan-do-son");
-                let actor = self
-                    .artwork
-                    .items("actors3d")
-                    .iter()
-                    .find(|a| a["id"].as_str() == Some(actor_id))
-                    .cloned();
-                let module_id = actor
-                    .as_ref()
-                    .and_then(|a| a["moduleId"].as_str())
-                    .unwrap_or("lan-eteru-v4")
-                    .to_owned();
-                let palette = actor
-                    .as_ref()
-                    .and_then(|a| a["defaults"]["palette"].as_u64())
-                    .unwrap_or_else(|| payload["palette"].as_u64().unwrap_or(0));
-                let label = actor
-                    .as_ref()
-                    .and_then(|a| a["vi"].as_str())
-                    .unwrap_or("Lân 3D")
-                    .to_owned();
-                // Spread multiple lions nicely across the stage so they don't overlap on spawn
-                let spawn_positions: &[(f64, f64, f64)] = &[
-                    (1.29, 2.38, -20.0),
-                    (-1.29, 2.38, 20.0),
-                    (0.0, 2.65, 0.0),
-                    (2.15, 1.85, -35.0),
-                    (-2.15, 1.85, 35.0),
-                    (0.0, 1.45, 0.0),
-                ];
-                let (x3d, z3d, yaw_deg) = spawn_positions[current_lions % spawn_positions.len()];
-                let lion_obj = json!({
-                    "type": "lion3d",
-                    "moduleId": module_id,
-                    "actorId": actor_id,
-                    "name": format!("{} #{}", label, current_lions + 1),
-                    "hidden": false,
-                    "locked": false,
-                    "palette": palette,
-                    "x3d": x3d,
-                    "y3d": 0.0,
-                    "z3d": z3d,
-                    "scale3d": 0.282,
-                    "yawDeg": yaw_deg,
-                    "idleClip": 1,
-                    "activeClip": 25,
-                    "loop": true,
-                    "danceSpeed": 1.0,
-                    "force": 1.0,
-                    "headPower": 1.0,
-                    "bounds": 2.1,
-                    "power": true,
-                    "enableUpright": true,
-                    "follow": 1.0,
-                    "travelMode": true,
-                    "fabric": true,
-                    "rigDebug": false,
-                    "faceCameraOnBanner": true,
-                    "couplet": {
-                        "preset": 0,
-                        "line1": "CHÚC MỪNG NĂM MỚI",
-                        "line2": "",
-                        "layout": 0,
-                        "fontScale": 100,
-                        "bgColor": "#b70919",
-                        "textColor": "#ffe383",
-                        "holdSeconds": 3.4,
-                        "holdOpen": false
-                    },
-                    "manualSeq": 0,
-                    "manualAction": ""
-                });
-                let id = self.add_object_internal(lion_obj);
+                let (id, label, num) =
+                    self.spawn_lion3d_internal(actor_id, payload["palette"].as_u64())?;
+                self.flush_autosave();
                 self.publish_obs();
-                let mut snap = self.full_snapshot(Some(&format!("Đã thêm {label} #{} vào sân khấu.", current_lions + 1)));
+                let mut snap = self.full_snapshot(Some(&format!("Đã thêm {label} #{num} vào sân khấu.")));
                 snap["selectedTarget"] = json!(format!("object:{id}"));
                 Ok(snap)
             }
@@ -1484,8 +1594,63 @@ impl Studio {
                 self.project["live"]["lionRules"] = json!(rules);
                 live::separate_project_rules(&mut self.project);
                 self.bump();
+                self.flush_autosave();
                 self.publish_obs();
                 Ok(self.full_snapshot(Some("Đã lưu quy tắc tương tác 3D.")))
+            }
+            "applyScenarioPack" => {
+                let pack_id = payload["packId"].as_str().ok_or("Thiếu mã gói kịch bản.")?;
+                let replace = payload["mode"].as_str().unwrap_or("replace") != "merge";
+                let setup_stage = payload["setupStage"].as_bool().unwrap_or(false);
+                self.checkpoint();
+                let (title, scope, added) =
+                    live::apply_scenario_pack(&mut self.project, pack_id, replace)?;
+                if setup_stage {
+                    if matches!(scope, "trees" | "combo") {
+                        self.ensure_default_tree3d();
+                    }
+                    if matches!(scope, "lions" | "combo") && !self.artwork.items("actors3d").is_empty() {
+                        let visible_lions = self
+                            .objects()
+                            .iter()
+                            .filter(|o| o["type"] == "lion3d" && o["hidden"] != true)
+                            .count();
+                        let desired = if pack_id == "lion-squad" { 2 } else { 1 };
+                        let presets = ["lan-do-son", "lan-hoang-kim"];
+                        for slot in visible_lions..desired {
+                            let _ = self.spawn_lion3d_internal(presets[slot % presets.len()], Some(slot as u64));
+                        }
+                    }
+                }
+                self.sync_tree();
+                self.bump();
+                self.flush_autosave();
+                self.publish_obs();
+                Ok(self.full_snapshot(Some(&format!(
+                    "Đã áp dụng “{title}” ({added} luật sẵn sàng dùng ngay)."
+                ))))
+            }
+            "resetWorkspace" => {
+                let keep_live = payload["keepLiveSettings"].as_bool().unwrap_or(false);
+                self.checkpoint();
+                let sid = self.artwork.active_season.clone();
+                let old_live = live::sanitized(&self.project)["live"].clone();
+                let mut fresh = project::blank_for_season(&sid);
+                live::ensure(&mut fresh);
+                if keep_live && old_live.is_object() {
+                    fresh["live"] = old_live;
+                }
+                self.project = fresh;
+                self.live_engine.reset();
+                self.sync_tree();
+                self.bump();
+                self.flush_autosave();
+                self.publish_obs();
+                Ok(self.full_snapshot(Some(if keep_live {
+                    "Đã đặt lại sân khấu về mặc định (giữ nguyên cấu hình LIVE)."
+                } else {
+                    "Đã đặt lại toàn bộ sân khấu và cài đặt về mặc định."
+                })))
             }
             "applyTetLionRulePresets" => {
                 live::ensure(&mut self.project);
@@ -1581,8 +1746,6 @@ impl Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        if self.is_ready() {
-            let _ = live::save_preferences(&self.project);
-        }
+        self.flush_autosave();
     }
 }

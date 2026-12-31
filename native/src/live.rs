@@ -198,6 +198,295 @@ pub fn default_tet_lion_rules() -> Vec<Value> {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
+fn tree_rule(
+    id: &str,
+    name: &str,
+    priority: u64,
+    trigger: Value,
+    actions: &[&str],
+    dur: u64,
+    wind: f64,
+    petal: u64,
+    cooldown_ms: u64,
+) -> Value {
+    json!({
+        "id": id,
+        "enabled": true,
+        "name": name,
+        "priority": priority,
+        "trigger": trigger,
+        "target": { "mode": "all", "lionIds": [] },
+        "action": {
+            "lionEnabled": false,
+            "clip": 1,
+            "repeat": 1,
+            "speedOverride": null,
+            "treeActions": actions,
+            "treeDurationSec": dur,
+            "windStrength": wind,
+            "petalDensity": petal,
+            "coupletOverride": { "enabled": false, "line1": "", "line2": "", "holdSeconds": 4.0 }
+        },
+        "policy": { "interrupt": "immediate", "cooldownMs": cooldown_ms, "returnToIdle": true }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lion_rule(
+    id: &str,
+    name: &str,
+    priority: u64,
+    trigger: Value,
+    target_mode: &str,
+    clip: u64,
+    interrupt: &str,
+    cooldown_ms: u64,
+    couplet: Option<(&str, &str, f64)>,
+) -> Value {
+    let cp = match couplet {
+        Some((l1, l2, hold)) => json!({ "enabled": true, "line1": l1, "line2": l2, "holdSeconds": hold }),
+        None => json!({ "enabled": false, "line1": "", "line2": "", "holdSeconds": 4.0 }),
+    };
+    json!({
+        "id": id,
+        "enabled": true,
+        "name": name,
+        "priority": priority,
+        "trigger": trigger,
+        "target": { "mode": target_mode, "lionIds": [] },
+        "action": {
+            "lionEnabled": true,
+            "clip": clip,
+            "repeat": 1,
+            "speedOverride": null,
+            "treeActions": [],
+            "treeDurationSec": 8,
+            "windStrength": 1.6,
+            "petalDensity": 40,
+            "coupletOverride": cp
+        },
+        "policy": { "interrupt": interrupt, "cooldownMs": cooldown_ms, "returnToIdle": true }
+    })
+}
+
+fn scenario_pack_rules(pack_id: &str) -> Option<(&'static str, &'static str, Vec<Value>)> {
+    match pack_id {
+        "tree-standard" => Some((
+            "Cây 3D · Chuẩn phòng LIVE",
+            "trees",
+            vec![
+                tree_rule("sc-ts-small", "Quà nhỏ (1–99 xu) · Nở hoa", 15, json!({"type":"gift_coins","minCoins":1,"maxCoins":99}), &["bloom"], 7, 1.4, 32, 2000),
+                tree_rule("sc-ts-mid", "Quà vừa (100–999 xu) · Gió & Mưa hoa", 45, json!({"type":"gift_coins","minCoins":100,"maxCoins":999}), &["wind_gust","petal_storm"], 10, 2.0, 56, 3000),
+                tree_rule("sc-ts-vip", "Quà lớn (≥ 1.000 xu) · Rực rỡ toàn cây", 85, json!({"type":"gift_coins","minCoins":1000,"maxCoins":0}), &["bloom","wind_gust","petal_storm","garland_sweep","star_burst"], 14, 2.2, 64, 2000),
+                tree_rule("sc-ts-combo", "Combo ≥ ×5 · Mưa hoa & Dây sáng", 60, json!({"type":"gift_combo","minCombo":5}), &["petal_storm","garland_sweep"], 9, 1.8, 52, 3000),
+                tree_rule("sc-ts-heart", "Đạt mốc Tim · Xoay 3D & Bão hoa", 95, json!({"type":"heart_milestone"}), &["petal_storm","garland_sweep","festive_spin"], 15, 1.9, 64, 5000),
+                tree_rule("sc-ts-join", "Vào phòng (mỗi 5 người) · Nở hoa chào", 20, json!({"type":"member_join","everyN":5,"memberFilter":""}), &["bloom"], 6, 1.3, 28, 8000),
+            ],
+        )),
+        "tree-hyper" => Some((
+            "Cây 3D · Tương tác mạnh",
+            "trees",
+            vec![
+                tree_rule("sc-th-rose", "Hoa hồng (1 xu) · Nở hoa tức thì", 25, json!({"type":"gift_id","giftIds":["5655"]}), &["bloom"], 5, 1.4, 34, 1500),
+                tree_rule("sc-th-mid", "Quà từ 10 xu · Gió & Cánh hoa rơi", 45, json!({"type":"gift_coins","minCoins":10,"maxCoins":499}), &["wind_gust","petal_storm"], 9, 1.9, 54, 2000),
+                tree_rule("sc-th-vip", "Quà VIP (≥ 500 xu) · Full 6 hiệu ứng 3D", 90, json!({"type":"gift_coins","minCoins":500,"maxCoins":0}), &["bloom","wind_gust","petal_storm","garland_sweep","festive_spin","star_burst"], 15, 2.3, 64, 2000),
+                tree_rule("sc-th-follow", "Theo dõi mới · Nở hoa & Bùng sao", 40, json!({"type":"follow"}), &["bloom","star_burst"], 6, 1.5, 36, 3000),
+                tree_rule("sc-th-share", "Chia sẻ LIVE · Dây phát sáng thân cây", 40, json!({"type":"share"}), &["garland_sweep"], 7, 1.4, 32, 4000),
+                tree_rule("sc-th-chat", "Bình luận “nở hoa” · Nở hoa & Mưa cánh", 50, json!({"type":"chat_keyword","keyword":"nở hoa"}), &["bloom","petal_storm"], 8, 1.6, 48, 6000),
+                tree_rule("sc-th-join", "Vào phòng (mỗi 3 người) · Cánh hoa rơi nhẹ", 15, json!({"type":"member_join","everyN":3,"memberFilter":""}), &["petal_storm"], 5, 1.3, 30, 5000),
+            ],
+        )),
+        "tree-chill" => Some((
+            "Cây 3D · Nhẹ nhàng Chill",
+            "trees",
+            vec![
+                tree_rule("sc-tc-mid", "Quà ≥ 50 xu · Nở hoa nhẹ", 30, json!({"type":"gift_coins","minCoins":50,"maxCoins":499}), &["bloom"], 6, 1.3, 28, 4000),
+                tree_rule("sc-tc-vip", "Quà ≥ 500 xu · Nở hoa & Cánh hoa dịu", 75, json!({"type":"gift_coins","minCoins":500,"maxCoins":0}), &["bloom","petal_storm"], 10, 1.5, 38, 4000),
+                tree_rule("sc-tc-heart", "Đạt mốc Tim · Dây sáng & Hoa rơi", 90, json!({"type":"heart_milestone"}), &["garland_sweep","petal_storm"], 12, 1.5, 42, 8000),
+                tree_rule("sc-tc-follow", "Theo dõi mới · Nở hoa cảm ơn", 25, json!({"type":"follow"}), &["bloom"], 5, 1.2, 24, 6000),
+            ],
+        )),
+        "lion-full" => Some((
+            "Lân 3D · Đầy đủ phòng LIVE",
+            "lions",
+            vec![
+                lion_rule("sc-lf-join", "Vào phòng (mỗi 5 người) · Quét đầu & Chào tên", 20, json!({"type":"member_join","everyN":5,"memberFilter":""}), "round_robin", 14, "drop_if_busy", 8000, Some(("CHÀO MỪNG\n{sender}", "VÀO PHÒNG LIVE", 3.8))),
+                lion_rule("sc-lf-follow", "Theo dõi mới · Cúi chào cảm ơn", 30, json!({"type":"follow"}), "round_robin", 2, "queue", 4000, None),
+                lion_rule("sc-lf-share", "Chia sẻ LIVE · Lướt nhanh vui mừng", 30, json!({"type":"share"}), "round_robin", 28, "queue", 4000, None),
+                lion_rule("sc-lf-small", "Quà nhỏ (1–99 xu) · Gật kép luân phiên", 25, json!({"type":"gift_coins","minCoins":1,"maxCoins":99}), "round_robin", 15, "drop_if_busy", 2000, None),
+                lion_rule("sc-lf-mid", "Quà vừa (100–999 xu) · Múa ba nhịp", 55, json!({"type":"gift_coins","minCoins":100,"maxCoins":999}), "all", 21, "higher_priority", 3000, None),
+                lion_rule("sc-lf-vip", "Quà lớn (≥ 1.000 xu) · Chúc Tết 11s & Câu đối", 88, json!({"type":"gift_coins","minCoins":1000,"maxCoins":0}), "all", 31, "higher_priority", 2000, Some(("CẢM ƠN\n{sender}", "TẶNG {gift}\n×{qty}", 5.0))),
+                lion_rule("sc-lf-heart", "Đạt mốc Tim · Đại náo ngày Tết 36s", 95, json!({"type":"heart_milestone"}), "all", 25, "higher_priority", 5000, Some(("ĐẠT MỐC TIM\n{hearts}", "CHÚC MỪNG\nNĂM MỚI", 5.0))),
+            ],
+        )),
+        "lion-pk-gifts" => Some((
+            "Lân 3D · Săn Quà & PK Sôi Động",
+            "lions",
+            vec![
+                lion_rule("sc-lp-small", "Quà 1–49 xu · Gật kép tốc độ", 15, json!({"type":"gift_coins","minCoins":1,"maxCoins":49}), "round_robin", 15, "drop_if_busy", 1500, None),
+                lion_rule("sc-lp-mid", "Quà 50–499 xu · Hạ thấp bật cao", 45, json!({"type":"gift_coins","minCoins":50,"maxCoins":499}), "all", 16, "higher_priority", 2000, None),
+                lion_rule("sc-lp-combo", "Combo ≥ ×5 · Đứng hai chân cổ vũ", 65, json!({"type":"gift_combo","minCombo":5}), "all", 22, "higher_priority", 3000, None),
+                lion_rule("sc-lp-big", "Quà 500–2.999 xu · Chúc Tết 11s & Câu đối", 85, json!({"type":"gift_coins","minCoins":500,"maxCoins":2999}), "all", 31, "higher_priority", 2000, Some(("CẢM ƠN\n{sender}", "TẶNG {gift}\n×{qty}", 4.8))),
+                lion_rule("sc-lp-super", "Siêu VIP (≥ 3.000 xu) · Đại náo 36s cắt ngang", 100, json!({"type":"gift_coins","minCoins":3000,"maxCoins":0}), "all", 25, "immediate", 1000, Some(("SIÊU VIP\n{sender}", "TẶNG {gift}\n×{qty}", 6.5))),
+                lion_rule("sc-lp-chat", "Bình luận “múa lân” · Múa ba nhịp", 40, json!({"type":"chat_keyword","keyword":"múa lân"}), "round_robin", 21, "queue", 8000, None),
+            ],
+        )),
+        "lion-welcome" => Some((
+            "Lân 3D · Chào Khách & Kéo Tương Tác",
+            "lions",
+            vec![
+                lion_rule("sc-lw-join", "Vào phòng (mỗi 3 người) · Quét đầu & Câu đối", 30, json!({"type":"member_join","everyN":3,"memberFilter":""}), "round_robin", 14, "queue", 6000, Some(("CHÀO MỪNG\n{sender}", "VÀO PHÒNG LIVE", 3.6))),
+                lion_rule("sc-lw-follow", "Theo dõi mới · Đứng hai chân & Cảm ơn", 45, json!({"type":"follow"}), "all", 22, "queue", 4000, Some(("CẢM ƠN\n{sender}", "ĐÃ THEO DÕI", 4.0))),
+                lion_rule("sc-lw-share", "Chia sẻ LIVE · Nhảy sang phải & Cảm ơn", 45, json!({"type":"share"}), "all", 33, "queue", 4000, Some(("CẢM ƠN\n{sender}", "ĐÃ CHIA SẺ", 4.0))),
+                lion_rule("sc-lw-chat", "Bình luận “chúc tết” · Mở câu đối Chúc Tết", 55, json!({"type":"chat_keyword","keyword":"chúc tết"}), "all", 23, "higher_priority", 6000, Some(("CHÚC MỪNG\nNĂM MỚI", "VẠN SỰ NHƯ Ý", 4.5))),
+                lion_rule("sc-lw-heart", "Đạt mốc Tim · Chúc Tết 11 giây", 85, json!({"type":"heart_milestone"}), "all", 31, "higher_priority", 5000, Some(("ĐẠT MỐC TIM\n{hearts}", "CẢM ƠN CẢ NHÀ", 5.0))),
+            ],
+        )),
+        "lion-squad" => Some((
+            "Lân 3D · Song Lân / Đội Lân Đồng Diễn",
+            "lions",
+            vec![
+                lion_rule("sc-ls-small", "Quà nhỏ (1–99 xu) · Luân phiên từng Lân nhảy", 25, json!({"type":"gift_coins","minCoins":1,"maxCoins":99}), "round_robin", 20, "drop_if_busy", 1500, None),
+                lion_rule("sc-ls-join", "Vào phòng (mỗi 5 người) · 1 Lân gật đầu chào", 18, json!({"type":"member_join","everyN":5,"memberFilter":""}), "round_robin", 2, "drop_if_busy", 6000, None),
+                lion_rule("sc-ls-mid", "Quà vừa (100–999 xu) · Cả đội múa ba nhịp", 60, json!({"type":"gift_coins","minCoins":100,"maxCoins":999}), "all", 21, "higher_priority", 2500, None),
+                lion_rule("sc-ls-vip", "Quà lớn (≥ 1.000 xu) · Cả đội Chúc Tết & Câu đối", 88, json!({"type":"gift_coins","minCoins":1000,"maxCoins":0}), "all", 31, "higher_priority", 2000, Some(("CẢM ƠN\n{sender}", "TẶNG {gift}\n×{qty}", 5.0))),
+                lion_rule("sc-ls-heart", "Đạt mốc Tim · Cả đội Đại náo 36 giây", 95, json!({"type":"heart_milestone"}), "all", 25, "higher_priority", 5000, Some(("ĐẠT MỐC TIM\n{hearts}", "AN KHANG THỊNH VƯỢNG", 5.5))),
+            ],
+        )),
+        "combo-tet-live" => {
+            let mut combined = scenario_pack_rules("tree-standard")?.2;
+            combined.extend(scenario_pack_rules("lion-full")?.2);
+            Some(("Combo Trọn Gói Tết LIVE (Cây + Lân)", "combo", combined))
+        }
+        _ => None,
+    }
+}
+
+pub fn scenario_packs_catalog() -> Value {
+    json!([
+        {
+            "id": "combo-tet-live",
+            "scope": "combo",
+            "recommended": true,
+            "title": "Combo Trọn Gói Tết LIVE (Cây 3D + Lân 3D)",
+            "desc": "1 bấm cài đồng bộ 13 luật hoàn chỉnh cho cả Cây 3D và Con Lân 3D (Vào phòng, Follow, Share, Quà xu, Combo, Mốc tim + Câu đối động).",
+            "count": 13,
+            "tags": ["Cây 3D", "Lân 3D", "Vào phòng", "Quà xu", "Combo", "Mốc tim", "Câu đối"]
+        },
+        {
+            "id": "tree-standard",
+            "scope": "trees",
+            "recommended": true,
+            "title": "Cây 3D · Chuẩn phòng LIVE",
+            "desc": "Cân bằng, mượt mà: Quà nhỏ nở hoa, Quà vừa tăng gió + mưa hoa, Quà lớn full hiệu ứng, Combo, Mốc tim xoay 3D & chào khách vào phòng.",
+            "count": 6,
+            "tags": ["Quà xu", "Combo", "Mốc tim", "Vào phòng"]
+        },
+        {
+            "id": "tree-hyper",
+            "scope": "trees",
+            "recommended": false,
+            "title": "Cây 3D · Tương tác mạnh (Kéo mắt xem)",
+            "desc": "Phản hồi sôi động từ Hoa hồng 1 xu, Follow, Share, bình luận “nở hoa”, khách vào phòng cho tới Quà VIP full 6 hiệu ứng 3D.",
+            "count": 7,
+            "tags": ["Hoa hồng", "Quà xu", "Follow", "Share", "Bình luận", "Vào phòng"]
+        },
+        {
+            "id": "tree-chill",
+            "scope": "trees",
+            "recommended": false,
+            "title": "Cây 3D · Nhẹ nhàng Chill (Mượt máy yếu)",
+            "desc": "Hiệu ứng dịu mắt, tối ưu cho máy cấu hình trung bình hoặc phiên LIVE trò chuyện nhẹ nhàng.",
+            "count": 4,
+            "tags": ["Quà xu", "Mốc tim", "Follow"]
+        },
+        {
+            "id": "lion-full",
+            "scope": "lions",
+            "recommended": true,
+            "title": "Lân 3D · Đầy đủ phòng LIVE",
+            "desc": "Đầy đủ từ chào khách vào phòng (hiện câu đối {sender}), Follow, Share, Quà nhỏ/vừa/lớn (Chúc Tết 11s + câu đối) đến Mốc tim Đại náo 36s.",
+            "count": 7,
+            "tags": ["Vào phòng", "Follow", "Share", "Quà xu", "Mốc tim", "Câu đối"]
+        },
+        {
+            "id": "lion-pk-gifts",
+            "scope": "lions",
+            "recommended": false,
+            "title": "Lân 3D · Săn Quà & PK Sôi Động",
+            "desc": "Ưu tiên cao cho quà & combo liên tiếp: Siêu VIP ≥ 3.000 xu cắt ngang diễn Đại náo 36s ngay lập tức + bình luận “múa lân”.",
+            "count": 6,
+            "tags": ["Quà xu", "Siêu VIP", "Combo", "Bình luận", "Câu đối"]
+        },
+        {
+            "id": "lion-welcome",
+            "scope": "lions",
+            "recommended": false,
+            "title": "Lân 3D · Chào Khách & Kéo Tương Tác",
+            "desc": "Tập trung giữ chân khán giả mới: tự động nhả câu đối cảm ơn tên người Vào phòng, Theo dõi, Chia sẻ và gõ “chúc tết”.",
+            "count": 5,
+            "tags": ["Vào phòng", "Follow", "Share", "Bình luận", "Mốc tim"]
+        },
+        {
+            "id": "lion-squad",
+            "scope": "lions",
+            "recommended": false,
+            "title": "Lân 3D · Song Lân / Đội Lân Đồng Diễn",
+            "desc": "Dành cho sân khấu 2–6 Con Lân: quà nhỏ & vào phòng múa luân phiên từng con, quà lớn & mốc tim cả đội đồng diễn đều tăm tắp.",
+            "count": 5,
+            "tags": ["2+ Con Lân", "Luân phiên", "Đồng diễn", "Quà xu", "Mốc tim"]
+        }
+    ])
+}
+
+pub fn apply_scenario_pack(
+    project: &mut Value,
+    pack_id: &str,
+    replace_scope: bool,
+) -> Result<(String, &'static str, usize), String> {
+    let Some((title, scope, pack_rules)) = scenario_pack_rules(pack_id) else {
+        return Err("Không tìm thấy gói kịch bản yêu cầu.".into());
+    };
+    ensure(project);
+    let mut rules = project["live"]["lionRules"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+
+    if replace_scope {
+        rules.retain(|r| {
+            let is_tree_rule = r["action"]["lionEnabled"] == false;
+            match scope {
+                "trees" => !is_tree_rule,
+                "lions" => is_tree_rule,
+                _ => false,
+            }
+        });
+    }
+
+    let mut existing_ids: HashSet<String> = rules
+        .iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned))
+        .collect();
+    let mut added = 0usize;
+    for rule in pack_rules {
+        let rid = rule["id"].as_str().unwrap_or("").to_owned();
+        if !rid.is_empty() && existing_ids.contains(&rid) {
+            continue;
+        }
+        if !rid.is_empty() {
+            existing_ids.insert(rid);
+        }
+        rules.push(rule);
+        added += 1;
+    }
+
+    project["live"]["lionRules"] = json!(rules);
+    separate_project_rules(project);
+    Ok((title.to_owned(), scope, added))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LionEventContext {
     pub event_type: String,
@@ -1539,5 +1828,42 @@ pub fn restore_preferences(project:&mut Value){let path=preference_path_for(crat
         // test_lion_rule also simulates member_join cleanly
         assert!(e.test_lion_rule(&mut p, "r-join-tree-vip", 2000));
         assert_eq!(p["live"]["scene3dRuntime"]["bloomSeq"], 2);
+    }
+
+    #[test]
+    fn scenario_packs_apply_cleanly_without_cross_scope_loss() {
+        let (_e, mut p, _r) = setup();
+        let catalog = scenario_packs_catalog();
+        assert_eq!(catalog.as_array().unwrap().len(), 8);
+
+        // 1. Apply combo pack -> installs 13 rules (6 tree + 7 lion)
+        let (_title, scope, added) = apply_scenario_pack(&mut p, "combo-tet-live", true).unwrap();
+        assert_eq!(scope, "combo");
+        assert_eq!(added, 13);
+        let rules = p["live"]["lionRules"].as_array().unwrap();
+        assert_eq!(rules.len(), 13);
+        assert_eq!(rules.iter().filter(|r| r["action"]["lionEnabled"] == false).count(), 6);
+        assert_eq!(rules.iter().filter(|r| r["action"]["lionEnabled"] != false).count(), 7);
+
+        // 2. Replace ONLY trees with tree-chill (4 rules) -> all 7 lion rules MUST remain untouched!
+        let (_t2, s2, a2) = apply_scenario_pack(&mut p, "tree-chill", true).unwrap();
+        assert_eq!(s2, "trees");
+        assert_eq!(a2, 4);
+        let rules2 = p["live"]["lionRules"].as_array().unwrap();
+        assert_eq!(rules2.iter().filter(|r| r["action"]["lionEnabled"] == false).count(), 4);
+        assert_eq!(rules2.iter().filter(|r| r["action"]["lionEnabled"] != false).count(), 7);
+
+        // 3. Replace ONLY lions with lion-squad (5 rules) -> all 4 tree rules MUST remain untouched!
+        let (_t3, s3, a3) = apply_scenario_pack(&mut p, "lion-squad", true).unwrap();
+        assert_eq!(s3, "lions");
+        assert_eq!(a3, 5);
+        let rules3 = p["live"]["lionRules"].as_array().unwrap();
+        assert_eq!(rules3.iter().filter(|r| r["action"]["lionEnabled"] == false).count(), 4);
+        assert_eq!(rules3.iter().filter(|r| r["action"]["lionEnabled"] != false).count(), 5);
+
+        // 4. Merge same pack again -> 0 duplicates added!
+        let (_t4, _s4, a4) = apply_scenario_pack(&mut p, "lion-squad", false).unwrap();
+        assert_eq!(a4, 0);
+        assert_eq!(p["live"]["lionRules"].as_array().unwrap().len(), 9);
     }
 }

@@ -1,14 +1,15 @@
 {
-  "version": "2.3.1",
-  "releasedAt": "2026-12-31T08:48:16Z",
+  "version": "2.3.2",
+  "releasedAt": "2026-12-31T09:09:42Z",
   "minRequired": "2.0.0",
   "changelog": [
-    "Tối ưu trình cập nhật tự động: tự chuyển vùng tạm sang ổ đĩa chứa ứng dụng khi ổ C sắp đầy và tự dọn tệp tải sau khi cập nhật",
-    "Thêm chống cache CDN khi kiểm tra phiên bản mới từ GitHub để nhận bản cập nhật tức thì",
-    "Giữ nguyên toàn bộ bản quyền Pro HWID & cấu hình LIVE khi cập nhật giữa các phiên bản"
+    "Tự động lưu và khôi phục 100% toàn bộ cảnh trang trí, Cây 3D, Con Lân 3D, câu đối và cấu hình LIVE khi mở lại ứng dụng",
+    "Bỏ nút Mở dự án rườm rà, thêm chỉ báo Tự động lưu trực tiếp và nút Lưu cài đặt nhanh trên thanh tiêu đề",
+    "Thêm thư viện 8 bộ Kịch bản sẵn (1 bấm dùng ngay) cho Cây 3D, Con Lân 3D và Combo Trọn Gói Tết LIVE",
+    "Thêm nút Cảnh mặc định giúp đặt lại sân khấu nhanh (tùy chọn giữ nguyên luật LIVE)"
   ],
-  "downloadUrl": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/releases-bin/FestivalGiftStudio-v2.3.1-win64.zip",
-  "size": 38389704,
-  "sha256": "905e715fceb6f53a70bbbce586b654b8dece96d54aa9f772250670f065bc6e9b",
-  "signature": "W9IvOaYd5PHkhU6Hy+ox2624Qil397tfTB66cSxxQ3TEojtks9lxpDPLLaDYhgfublTdwdLACO5+NmC6I4W+AA=="
+  "downloadUrl": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/releases-bin/FestivalGiftStudio-v2.3.2-win64.zip",
+  "size": 38431328,
+  "sha256": "2417e0b0cae07aeed2a4f87002032de321f28676d848b07144fc835034b7d6b5",
+  "signature": "2BRZDQhULIqufmukl7jvQzT+HhYdaRuzsBKuOIZObn7z832MhYm3lFmZ1ZJ5pnALdkw6ufX9sUkSrablOESaCQ=="
 }

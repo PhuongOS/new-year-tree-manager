@@ -22,8 +22,8 @@
  <button id="project" title="Đổi tên dự án"><b>Tết 2026</b><i data-i="pencil"></i></button>
  <button id="undo" title="Hoàn tác (Ctrl+Z)" data-i="undo-2" disabled><span>Hoàn tác</span></button>
  <button id="redo" title="Làm lại (Ctrl+Y)" data-i="redo-2" disabled><span>Làm lại</span></button>
- <button id="open" data-i="folder-open" title="Mở dự án (Ctrl+O)">Mở dự án</button>
- <button id="save" class="primary" data-i="save" title="Lưu dự án (Ctrl+S)">Lưu dự án</button>
+ <span id="autosave-pill" class="autosave-pill" title="Tự động lưu mọi cài đặt & sân khấu"><em id="autosave-dot" class="online"></em><span id="autosave-label">Tự động lưu</span></span>
+ <button id="save" class="primary" data-i="save" title="Lưu toàn bộ cài đặt ngay (Ctrl+S)">Lưu cài đặt</button>
  <button id="update-btn" class="plain update-btn" data-i="download" title="Kiểm tra cập nhật"><span id="update-dot" class="update-dot" hidden></span></button>
  <button id="full" class="plain" data-i="maximize" title="Toàn màn hình"></button>
  <span class="win-sep" aria-hidden="true"></span>
@@ -41,7 +41,7 @@
   <div><em id="st-live-dot" class="offline"></em>TikTok <small id="st-live-text">Offline</small></div>
   <div><em id="st-obs-dot" class="offline"></em>OBS <small id="st-obs-text">Offline</small></div>
   <div data-i="layers"><span id="st-scene">Chưa chọn</span></div>
-  <div data-i="info"><span id="st-version">v2.3.1</span></div>
+  <div data-i="info"><span id="st-version">v2.3.2</span></div>
  </div>
 </nav>
 <section id="library" hidden>
@@ -128,6 +128,7 @@
 <dialog id="modal"><h2></h2><p></p><input id="entry" maxlength="80"><div class="row"></div></dialog>
 <dialog id="rule-modal" class="rule-dialog"></dialog>
 <dialog id="gift-picker-modal" class="gift-dialog"></dialog>
+<dialog id="scenario-modal" class="scenario-dialog"></dialog>
 <dialog id="license-modal" class="update-dialog"></dialog>
 <dialog id="update-modal" class="update-dialog"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>

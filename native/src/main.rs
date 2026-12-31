@@ -424,8 +424,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                studio.flush_autosave();
                 stop_ticker.store(true, Ordering::Relaxed);
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::LoopDestroyed => {
+                studio.flush_autosave();
             }
             Event::UserEvent(UserEvent::Wake | UserEvent::Tick) => {
                 let outcome = studio.tick();
@@ -503,6 +507,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                     "winClose" => {
+                        studio.flush_autosave();
                         stop_ticker.store(true, Ordering::Relaxed);
                         *control_flow = ControlFlow::Exit;
                         return;
