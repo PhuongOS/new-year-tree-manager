@@ -162,25 +162,38 @@ export function normalizeSocialEvent(raw, kind) {
 }
 
 export function normalizeAvailableGifts(raw) {
-  const arr = Array.isArray(raw)
-    ? raw
-    : Array.isArray(raw?.gifts)
-    ? raw.gifts
-    : Array.isArray(raw?.data?.gifts)
-    ? raw.data.gifts
-    : [];
+  const flat = [];
+  const pushArr = (a) => {
+    if (Array.isArray(a)) {
+      for (const item of a) flat.push(item);
+    }
+  };
+  if (Array.isArray(raw)) pushArr(raw);
+  else if (raw && typeof raw === 'object') {
+    pushArr(raw.gifts);
+    pushArr(raw.data?.gifts);
+    const pages = Array.isArray(raw.pages)
+      ? raw.pages
+      : Array.isArray(raw.data?.pages)
+      ? raw.data.pages
+      : [];
+    for (const page of pages) pushArr(page?.gifts);
+  }
+  const seen = new Set();
   const out = [];
-  for (const item of arr) {
+  for (const item of flat) {
     if (!item || typeof item !== 'object') continue;
-    const id = asString(item.id);
-    const name = asString(item.name);
-    const src = firstHttpsUrl(item.image, item.icon, item.giftPictureUrl);
-    if (!id || !name || !src) continue;
+    const id = asString(item.id ?? item.gift_id ?? item.giftId);
+    if (!id || seen.has(id)) continue;
+    const name = asString(item.name ?? item.giftName);
+    const src = firstHttpsUrl(item.image, item.icon, item.giftPictureUrl, item.giftImage);
+    if (!name || !src) continue;
+    seen.add(id);
     out.push({
       id,
       name,
       vi: name,
-      coins: asNumber(item.diamond_count ?? item.diamondCount, 1),
+      coins: asNumber(item.diamond_count ?? item.diamondCount ?? item.coins, 1),
       src,
     });
   }

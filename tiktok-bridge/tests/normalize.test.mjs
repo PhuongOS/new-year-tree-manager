@@ -102,4 +102,37 @@ test('normalizes chat, follow, and share events cleanly', () => {
   );
   assert.equal(share.action, 'share');
   assert.equal(share.nickname, 'Sharer 1');
+
+  const member = normalizeSocialEvent(
+    { user: { userId: 77n, uniqueId: 'vip_guest', nickname: 'Khách VIP' }, common: { msgId: 901n } },
+    'member',
+  );
+  assert.equal(member.action, 'member');
+  assert.equal(member.uniqueId, 'vip_guest');
+  assert.equal(member.nickname, 'Khách VIP');
+  assert.equal(member.msgId, '901');
+});
+
+test('flattens nested pages and deduplicates availableGifts', () => {
+  const list = normalizeAvailableGifts({
+    pages: [
+      {
+        gifts: [
+          { id: 5655, name: 'Rose', diamond_count: 1, image: { url_list: ['https://cdn/rose.png'] } },
+          { id: 5269, name: 'TikTok', diamond_count: 1, image: { url_list: ['https://cdn/tt.png'] } },
+        ],
+      },
+      {
+        gifts: [
+          { id: 5655, name: 'Rose dup', diamond_count: 1, image: { url_list: ['https://cdn/rose2.png'] } },
+          { id: 7934, name: 'Heart Me', diamond_count: 1, image: { url_list: ['https://cdn/hm.png'] } },
+        ],
+      },
+    ],
+  });
+  assert.equal(list.length, 3);
+  assert.deepEqual(
+    list.map((g) => g.id),
+    ['5655', '5269', '7934'],
+  );
 });

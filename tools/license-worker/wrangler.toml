@@ -1,0 +1,9 @@
+name = "fgs-license-worker"
+main = "worker.js"
+compatibility_date = "2025-12-01"
+
+[vars]
+GITHUB_OWNER = "PhuongOS"
+GITHUB_REPO = "new-year-tree-manager"
+GITHUB_PATH = "config/keys-registry.json"
+GITHUB_BRANCH = "main"

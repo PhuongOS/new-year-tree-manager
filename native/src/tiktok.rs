@@ -368,6 +368,21 @@ impl Service {
         merged
     }
 
+    pub fn request_gifts_refresh(&self) -> Result<(), String> {
+        let my_gen = self.generation.load(Ordering::Relaxed);
+        let room_id = self.state.lock().unwrap().room_id.clone();
+        self.ensure_bridge_running(my_gen)?;
+        let cmd = json!({
+            "cmd": "fetch_gifts",
+            "roomId": room_id,
+        });
+        let mut slot = self.bridge.lock().unwrap();
+        match slot.as_mut() {
+            Some(proc) => proc.send_json(&cmd),
+            None => Err("Cầu nối TikTok chưa sẵn sàng.".into()),
+        }
+    }
+
     fn ensure_bridge_running(&self, my_gen: u64) -> Result<(), String> {
         let mut slot = self.bridge.lock().unwrap();
         let needs_spawn = match slot.as_mut() {
@@ -702,6 +717,11 @@ fn handle_bridge_message(
         "share" => {
             if msg["data"].is_object() {
                 push_event(events_tx, dropped, wake, "tiktok.share", msg["data"].clone());
+            }
+        }
+        "member" => {
+            if msg["data"].is_object() {
+                push_event(events_tx, dropped, wake, "tiktok.member", msg["data"].clone());
             }
         }
         "gifts_catalog" => {

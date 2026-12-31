@@ -73,7 +73,7 @@ pub fn enforce_cap(project:&mut Value,cap:u32)->bool{
 }
 pub fn defaults()->Value{
     let mut base = json!({"enabled":true,"mode":"group","max":50,"showHangPoints":true,"names":true,"avatars":true,"auto":true,"tier":true,
-        "ttl":60,"decay":true,"drop":false,"dropScale":55,"globalScale":100,"maxGiftSize":150,"minCoins":0,"userSlots":3,"shapePool":[],
+        "ttl":60,"decay":true,"drop":false,"dropScale":55,"globalScale":100,"maxGiftSize":260,"minCoins":0,"userSlots":3,"shapePool":[],
         "swing":true,"cord":65,"swingSpeed":100,"swingIntensity":100,
         "fx100":true,"fx1000":true,"realCount":0,"realCoins":0,"testCount":0,"testCoins":0,"heartTotal":0,"heartTestTotal":0,
         "heartMilestone":10000,"heartBurstDuration":15,"heartEffects":["snow","garland_sweep"],"heartEffectMode":"all",
@@ -82,6 +82,7 @@ pub fn defaults()->Value{
     base["lionRuntime"] = json!({});
     base["lionSeq"] = json!(0);
     base["lionRoundRobin"] = json!(0);
+    base["scene3dRuntime"] = json!({});
     base
 }
 
@@ -100,40 +101,66 @@ pub fn lion_clip_duration_ms(clip_id: u64) -> u64 {
     }
 }
 
-/// 1-click recommended Tet Lion Dance rules covering small/medium/big gifts + heart milestone.
+/// 1-click recommended Tet 3D Interaction rules covering small/medium/big gifts + heart milestone
+/// combining BOTH 3D Tree effects (bloom, wind gust, petal storm, garland, spin) and 3D Lion Dance actions.
 pub fn default_tet_lion_rules() -> Vec<Value> {
     vec![
         json!({
             "id": "preset-small-gift",
             "enabled": true,
-            "name": "Quà nhỏ (1–99 xu) → Gật kép",
+            "name": "Quà nhỏ (1–99 xu) → Cây nở hoa + Lân gật kép",
             "priority": 10,
             "trigger": { "type": "gift_coins", "giftIds": [], "minCoins": 1, "maxCoins": 99, "minCombo": 1, "keyword": "" },
             "target": { "mode": "round_robin", "lionIds": [] },
-            "action": { "clip": 15, "repeat": 1, "speedOverride": null, "coupletOverride": { "enabled": false, "line1": "", "line2": "", "holdSeconds": 4.0 } },
+            "action": {
+                "lionEnabled": true,
+                "clip": 15,
+                "repeat": 1,
+                "speedOverride": null,
+                "treeActions": ["bloom"],
+                "treeDurationSec": 7,
+                "windStrength": 1.6,
+                "petalDensity": 44,
+                "coupletOverride": { "enabled": false, "line1": "", "line2": "", "holdSeconds": 4.0 }
+            },
             "policy": { "interrupt": "drop_if_busy", "cooldownMs": 2000, "returnToIdle": true }
         }),
         json!({
             "id": "preset-mid-gift",
             "enabled": true,
-            "name": "Quà vừa (100–999 xu) → Múa ba nhịp",
+            "name": "Quà vừa (100–999 xu) → Gió mạnh + Hoa rơi + Lân múa ba nhịp",
             "priority": 45,
             "trigger": { "type": "gift_coins", "giftIds": [], "minCoins": 100, "maxCoins": 999, "minCombo": 1, "keyword": "" },
             "target": { "mode": "all", "lionIds": [] },
-            "action": { "clip": 21, "repeat": 1, "speedOverride": null, "coupletOverride": { "enabled": false, "line1": "", "line2": "", "holdSeconds": 4.0 } },
+            "action": {
+                "lionEnabled": true,
+                "clip": 21,
+                "repeat": 1,
+                "speedOverride": null,
+                "treeActions": ["wind_gust", "petal_storm"],
+                "treeDurationSec": 10,
+                "windStrength": 2.0,
+                "petalDensity": 58,
+                "coupletOverride": { "enabled": false, "line1": "", "line2": "", "holdSeconds": 4.0 }
+            },
             "policy": { "interrupt": "higher_priority", "cooldownMs": 3000, "returnToIdle": true }
         }),
         json!({
             "id": "preset-vip-gift",
             "enabled": true,
-            "name": "Quà lớn (≥ 1.000 xu) → Chúc Tết + Mở câu đối cảm ơn",
+            "name": "Quà lớn (≥ 1.000 xu) → Nở hoa + Dây sáng + Lân chúc Tết & Câu đối",
             "priority": 85,
             "trigger": { "type": "gift_coins", "giftIds": [], "minCoins": 1000, "maxCoins": 0, "minCombo": 1, "keyword": "" },
             "target": { "mode": "all", "lionIds": [] },
             "action": {
+                "lionEnabled": true,
                 "clip": 31,
                 "repeat": 1,
                 "speedOverride": null,
+                "treeActions": ["bloom", "wind_gust", "petal_storm", "garland_sweep", "star_burst"],
+                "treeDurationSec": 14,
+                "windStrength": 2.2,
+                "petalDensity": 64,
                 "coupletOverride": {
                     "enabled": true,
                     "line1": "CẢM ƠN\n{sender}",
@@ -146,14 +173,19 @@ pub fn default_tet_lion_rules() -> Vec<Value> {
         json!({
             "id": "preset-heart-milestone",
             "enabled": true,
-            "name": "Đạt mốc Tim → Đại náo ngày Tết (36 giây)",
+            "name": "Đạt mốc Tim → Xoay lung linh + Bão hoa rơi + Đại náo 36 giây",
             "priority": 95,
             "trigger": { "type": "heart_milestone", "giftIds": [], "minCoins": 0, "maxCoins": 0, "minCombo": 1, "keyword": "" },
             "target": { "mode": "all", "lionIds": [] },
             "action": {
+                "lionEnabled": true,
                 "clip": 25,
                 "repeat": 1,
                 "speedOverride": null,
+                "treeActions": ["petal_storm", "garland_sweep", "festive_spin"],
+                "treeDurationSec": 15,
+                "windStrength": 1.9,
+                "petalDensity": 64,
                 "coupletOverride": {
                     "enabled": true,
                     "line1": "ĐẠT MỐC TIM\n{hearts}",
@@ -176,6 +208,7 @@ pub struct LionEventContext {
     pub combo: u64,
     pub hearts: u64,
     pub sender: String,
+    pub sender_id: String,
     pub chat_text: String,
 }
 
@@ -191,9 +224,112 @@ pub fn expand_couplet_template(tpl: &str, ctx: &LionEventContext) -> String {
     replaced.chars().take(88).collect()
 }
 
+// Split legacy combined rules once when opening a project or restoring its preferences.
+// Keep the existing list format so older projects and the event dispatcher still work.
+pub fn separate_rules(rules: &mut Vec<Value>) {
+    let mut ids: HashSet<String> = rules.iter()
+        .filter_map(|r| r["id"].as_str().map(str::to_owned)).collect();
+    let mut trees = Vec::new();
+    for rule in rules.iter_mut() {
+        if rule["action"]["lionEnabled"] == false
+            || !rule["action"]["treeActions"].as_array().is_some_and(|a| !a.is_empty())
+        {
+            continue;
+        }
+        let mut tree = rule.clone();
+        let mut id = format!("{}-tree", rule["id"].as_str().unwrap_or("rule"));
+        while !ids.insert(id.clone()) {
+            id.push_str("-tree");
+        }
+        tree["id"] = json!(id);
+        tree["action"]["lionEnabled"] = json!(false);
+        rule["action"]["treeActions"] = json!([]);
+        trees.push(tree);
+    }
+    rules.extend(trees);
+}
+
+pub fn separate_project_rules(project: &mut Value) {
+    if let Some(rules) = project["live"]["lionRules"].as_array_mut() {
+        separate_rules(rules);
+    }
+}
+
 pub fn clear_lion_runtime(project: &mut Value) {
     ensure(project);
     project["live"]["lionRuntime"] = json!({});
+    project["live"]["scene3dRuntime"] = json!({});
+}
+
+fn dispatch_tree_actions(project: &mut Value, rule: &Value, time: u64) -> bool {
+    let Some(actions) = rule["action"]["treeActions"].as_array() else {
+        return false;
+    };
+    if actions.is_empty() {
+        return false;
+    }
+    if !project["live"]["scene3dRuntime"].is_object() {
+        project["live"]["scene3dRuntime"] = json!({});
+    }
+    let dur_ms = count(&rule["action"], &["treeDurationSec"], 8).clamp(3, 30).saturating_mul(1000);
+    let until = time.saturating_add(dur_ms);
+    let wind_strength = rule["action"]["windStrength"]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .unwrap_or(2.0)
+        .clamp(0.8, 2.5);
+    let petal_density = count(&rule["action"], &["petalDensity"], 60).clamp(16, 64);
+
+    let mut fired = false;
+    let mut trigger_stars = false;
+    {
+        let rt = &mut project["live"]["scene3dRuntime"];
+        for item in actions {
+            match item.as_str().unwrap_or("") {
+                "bloom" => {
+                    let next_seq = count(rt, &["bloomSeq"], 0).saturating_add(1);
+                    rt["bloomSeq"] = json!(next_seq);
+                    rt["bloomAt"] = json!(time);
+                    fired = true;
+                }
+                "wind_gust" => {
+                    rt["windFrom"] = json!(time);
+                    rt["windUntil"] = json!(count(rt, &["windUntil"], 0).max(until));
+                    rt["windStrength"] = json!(wind_strength);
+                    fired = true;
+                }
+                "petal_storm" => {
+                    rt["petalFrom"] = json!(time);
+                    rt["petalUntil"] = json!(count(rt, &["petalUntil"], 0).max(until));
+                    rt["petalDensity"] = json!(petal_density);
+                    fired = true;
+                }
+                "garland_sweep" => {
+                    rt["garlandFrom"] = json!(time);
+                    rt["garlandUntil"] = json!(count(rt, &["garlandUntil"], 0).max(until));
+                    fired = true;
+                }
+                "festive_spin" => {
+                    rt["spinFrom"] = json!(time);
+                    rt["spinUntil"] = json!(count(rt, &["spinUntil"], 0).max(until));
+                    fired = true;
+                }
+                "star_burst" => {
+                    rt["starFrom"] = json!(time);
+                    rt["starUntil"] = json!(count(rt, &["starUntil"], 0).max(until));
+                    trigger_stars = true;
+                    fired = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if trigger_stars {
+        let old = count(&project["live"], &["giftBurstUntil"], 0);
+        project["live"]["giftBurstFrom"] = json!(time);
+        project["live"]["giftBurstUntil"] = json!(old.max(until));
+    }
+    fired
 }
 
 fn rule_matches(rule: &Value, ctx: &LionEventContext) -> bool {
@@ -241,6 +377,26 @@ fn rule_matches(rule: &Value, ctx: &LionEventContext) -> bool {
         "heart_milestone" => ctx.event_type == "heart_milestone",
         "follow" => ctx.event_type == "follow",
         "share" => ctx.event_type == "share",
+        "member_join" => {
+            if ctx.event_type != "member" {
+                return false;
+            }
+            let filter = trig["memberFilter"].as_str().unwrap_or("").trim();
+            if filter.is_empty() {
+                true
+            } else {
+                let low_name = ctx.sender.to_lowercase();
+                let low_id = ctx.sender_id.trim_start_matches('@').to_lowercase();
+                filter
+                    .split(',')
+                    .map(|s| s.trim().trim_start_matches('@'))
+                    .filter(|s| !s.is_empty())
+                    .any(|f| {
+                        let fl = f.to_lowercase();
+                        low_name.contains(&fl) || (!low_id.is_empty() && low_id.contains(&fl))
+                    })
+            }
+        }
         "chat_keyword" => {
             if ctx.event_type != "chat" {
                 return false;
@@ -413,7 +569,7 @@ impl Region{
             if !inside(local,&poly){return false}
         }
         if self.mask.is_none(){return true}
-        let size=(size*number(&project["live"],"globalScale",100.).clamp(40.,200.)/100.).min(number(&project["live"],"maxGiftSize",150.).clamp(60.,300.));
+        let size=(size*number(&project["live"],"globalScale",100.).clamp(20.,300.)/100.).min(number(&project["live"],"maxGiftSize",260.).clamp(40.,500.));
         let cord=size*(0.48+number(&project["live"],"cord",65.).clamp(0.,200.)/100.);
         if !self.contains(point+Rot2::from_angle(self.tree.rotation)*vec2(0.,-cord)){return false}
         // Test the ornament footprint, not just its center. Labels remain upright outside the ornament.
@@ -484,7 +640,7 @@ pub fn constrain(project:&mut Value,region:&Region)->bool{
 }
 fn inside(p:Pos2,poly:&[Pos2])->bool{if poly.len()<3{return false}let mut yes=false;let mut j=poly.len()-1;for i in 0..poly.len(){let a=poly[i];let b=poly[j];if (a.y>p.y)!=(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x{yes=!yes}j=i;}yes}
 #[derive(Clone)]struct Combo{qty:u64,at:u64,ended:bool,key:String}
-#[derive(Default)]pub struct Engine{seen:HashSet<String>,seen_order:VecDeque<String>,combos:HashMap<String,Combo>,lion_rule_last_at:HashMap<String,u64>,serial:u64,pub last:String,pub accepted:u64,pub ignored:u64}
+#[derive(Default)]pub struct Engine{seen:HashSet<String>,seen_order:VecDeque<String>,combos:HashMap<String,Combo>,lion_rule_last_at:HashMap<String,u64>,member_join_counts:HashMap<String,u64>,serial:u64,pub last:String,pub accepted:u64,pub ignored:u64}
 impl Engine{
     pub fn reset(&mut self){*self=Self::default();}
     pub fn trigger_lion_rules(&mut self, project: &mut Value, ctx: &LionEventContext, time: u64) -> bool {
@@ -508,6 +664,16 @@ impl Engine{
                 continue;
             }
             let rule_id = rule["id"].as_str().unwrap_or("").to_owned();
+            if rule["trigger"]["type"].as_str() == Some("member_join") {
+                let every_n = count(&rule["trigger"], &["everyN"], 1).max(1);
+                if every_n > 1 {
+                    let c = self.member_join_counts.entry(rule_id.clone()).or_insert(0);
+                    *c = c.saturating_add(1);
+                    if *c % every_n != 0 {
+                        continue;
+                    }
+                }
+            }
             let cooldown = count(&rule["policy"], &["cooldownMs"], 0);
             if cooldown > 0
                 && !rule_id.is_empty()
@@ -516,20 +682,23 @@ impl Engine{
             {
                 continue;
             }
-            let targets = resolve_target_lions(project, &rule["target"]);
-            let fresh_targets: Vec<u64> = targets
-                .into_iter()
-                .filter(|id| !triggered_lions.contains(id))
-                .collect();
-            if fresh_targets.is_empty() {
-                continue;
-            }
             let mut rule_fired = false;
-            for lion_id in fresh_targets {
-                if dispatch_to_lion(project, lion_id, &rule, ctx, time) {
-                    triggered_lions.insert(lion_id);
-                    rule_fired = true;
-                    any_changed = true;
+            if dispatch_tree_actions(project, &rule, time) {
+                rule_fired = true;
+                any_changed = true;
+            }
+            if rule["action"]["lionEnabled"] != false {
+                let targets = resolve_target_lions(project, &rule["target"]);
+                let fresh_targets: Vec<u64> = targets
+                    .into_iter()
+                    .filter(|id| !triggered_lions.contains(id))
+                    .collect();
+                for lion_id in fresh_targets {
+                    if dispatch_to_lion(project, lion_id, &rule, ctx, time) {
+                        triggered_lions.insert(lion_id);
+                        rule_fired = true;
+                        any_changed = true;
+                    }
                 }
             }
             if rule_fired && !rule_id.is_empty() {
@@ -557,6 +726,7 @@ impl Engine{
                 "heart_milestone" => "heart_milestone".into(),
                 "follow" => "follow".into(),
                 "share" => "share".into(),
+                "member_join" => "member".into(),
                 "chat_keyword" => "chat".into(),
                 _ => "gift".into(),
             },
@@ -571,15 +741,18 @@ impl Engine{
             combo: min_combo,
             hearts,
             sender: "MINH ANH".into(),
+            sender_id: "minh_anh".into(),
             chat_text: rule["trigger"]["keyword"].as_str().unwrap_or("chúc tết").into(),
         };
-        let targets = resolve_target_lions(project, &rule["target"]);
-        let mut fired = false;
-        for lion_id in targets {
-            let mut forced_rule = rule.clone();
-            forced_rule["policy"]["interrupt"] = json!("immediate");
-            if dispatch_to_lion(project, lion_id, &forced_rule, &ctx, time) {
-                fired = true;
+        let mut fired = dispatch_tree_actions(project, &rule, time);
+        if rule["action"]["lionEnabled"] != false {
+            let targets = resolve_target_lions(project, &rule["target"]);
+            for lion_id in targets {
+                let mut forced_rule = rule.clone();
+                forced_rule["policy"]["interrupt"] = json!("immediate");
+                if dispatch_to_lion(project, lion_id, &forced_rule, &ctx, time) {
+                    fired = true;
+                }
             }
         }
         fired
@@ -594,7 +767,7 @@ impl Engine{
         let d=event.payload.get("data").filter(|v|v.is_object()).unwrap_or(&event.payload);
         let kind=event.kind.trim_start_matches("tiktok.");
         if kind=="like"{return self.likes(project,d,time,test,heart_multi_fx)}
-        if matches!(kind, "chat" | "follow" | "share") {
+        if matches!(kind, "chat" | "follow" | "share" | "member") {
             let nick = {
                 let n = text(d, &["nickname", "nickName", "uniqueId", "username"]);
                 if n.is_empty() { "Khán giả".into() } else { n }
@@ -602,6 +775,7 @@ impl Engine{
             let ctx = LionEventContext {
                 event_type: kind.to_owned(),
                 sender: nick,
+                sender_id: text(d, &["uniqueId", "username", "userId"]),
                 chat_text: text(d, &["comment", "content", "text"]),
                 hearts: count(&project["live"], &["heartTotal"], 0),
                 ..Default::default()
@@ -653,6 +827,7 @@ impl Engine{
             combo: qty,
             hearts: count(&project["live"], &["heartTotal"], 0),
             sender: nick.clone(),
+            sender_id: identity.clone(),
             chat_text: String::new(),
         };
         let lion_fired = self.trigger_lion_rules(project, &lion_ctx, time);
@@ -830,6 +1005,7 @@ impl Engine{
         project["live"]["heartStormEffects"]=json!([]);
         if !test_only {
             project["live"]["lionRuntime"] = json!({});
+            project["live"]["scene3dRuntime"] = json!({});
         }
     }
 }
@@ -848,7 +1024,7 @@ pub fn visual(object:&Value,project:&Value,time:u64)->Option<Value>{
     let mut result=object.clone();
     let inherited=if !dropped&&object["treeAttached"]!=false&&object["treeAnchor"].is_object(){number(project,"treeOpacity",100.).clamp(0.,100.)/100.}else{1.};
     result["opacity"]=json!(number(object,"opacity",100.)*inherited);
-    let global=number(cfg,"globalScale",100.).clamp(40.,200.)/100.;
+    let global=number(cfg,"globalScale",100.).clamp(20.,300.)/100.;
     let decay_scale=if cfg["decay"]==true&&expiry>0{0.48+0.52*left.clamp(0.,1.)}else{1.};
     let target_size=number(object,"size",94.)*decay_scale;
     let grown_size=if let Some(grow_at)=object["liveGrowAt"].as_u64().filter(|&at|at>0&&time>=at&&time.saturating_sub(at)<520) {
@@ -858,8 +1034,9 @@ pub fn visual(object:&Value,project:&Value,time:u64)->Option<Value>{
         let from=number(object,"liveGrowFrom",target_size)*decay_scale;
         (from+(target_size-from)*ease)*pop
     }else{target_size};
-    let max_size=number(cfg,"maxGiftSize",150.).clamp(60.,300.);
-    result["size"]=json!((grown_size*global).min(max_size));
+    let max_size=number(cfg,"maxGiftSize",260.).clamp(40.,500.);
+    let eff_size = if object["manualSize"] == true { grown_size.clamp(16., 600.) } else { (grown_size*global).min(max_size) };
+    result["size"]=json!(eff_size);
     if cfg["decay"]==true&&expiry>0&&!dropped{result["opacity"]=json!(number(object,"opacity",100.)*inherited*(left*15.).clamp(0.,1.));}
     if dropped{
         let size=(100.*number(cfg,"dropScale",55.)/100.).min(max_size);
@@ -874,7 +1051,11 @@ pub fn visual(object:&Value,project:&Value,time:u64)->Option<Value>{
     }else if object["treeAttached"]!=false&&(object["anim"].is_null()||object["anim"]==10){
         let mut rest=object.clone();
         rest["cord"]=json!(number(cfg,"cord",65.));rest["speed"]=json!(number(cfg,"swingSpeed",100.));rest["intensity"]=json!(number(cfg,"swingIntensity",100.));
-        let reference=(number(object,"size",94.)*global).min(max_size);
+        let reference = if object["manualSize"] == true {
+            number(object, "size", 94.).clamp(16., 600.)
+        } else {
+            (number(object, "size", 94.) * global).min(max_size)
+        };
         crate::hanging::apply(&rest,&mut result,time,reference,cfg["swing"]!=false);
         let born=count(object,&["born"],0);
         if object["liveFlyIn"]==true&&born>0&&time>=born&&time.saturating_sub(born)<550 {
@@ -895,12 +1076,13 @@ pub fn sanitized(project:&Value)->Value{
     ensure(&mut copy);for key in ["realCount","realCoins","testCount","testCoins","heartTestTotal","heartStormUntil","heartStormFrom","heartStormSeq","giftBurstUntil","lionSeq","lionRoundRobin"]{copy["live"][key]=json!(0);}
     copy["live"]["heartStormEffects"]=json!([]);
     copy["live"]["lionRuntime"]=json!({});
+    copy["live"]["scene3dRuntime"]=json!({});
     copy["live"]["history"]=json!([]);copy
 }
 /// Editing history must never roll back events which arrived after the checkpoint.
 pub fn preserve_session(next:&mut Value,current:&Value){
     ensure(next);
-    for key in ["realCount","realCoins","testCount","testCoins","heartTotal","heartTestTotal","history","heartStormUntil","heartStormFrom","heartStormEffects","heartStormSeq","giftBurstUntil","giftBurstFrom","lionRuntime","lionSeq","lionRoundRobin"]{
+    for key in ["realCount","realCoins","testCount","testCoins","heartTotal","heartTestTotal","history","heartStormUntil","heartStormFrom","heartStormEffects","heartStormSeq","giftBurstUntil","giftBurstFrom","lionRuntime","lionSeq","lionRoundRobin","scene3dRuntime"]{
         if let Some(value)=current["live"].get(key){next["live"][key]=value.clone();}
     }
     let objects=next["objects"].as_array_mut().unwrap();objects.retain(|o|o["live"]!=true);
@@ -921,6 +1103,26 @@ pub fn restore_preferences(project:&mut Value){let path=preference_path_for(crat
 
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]
+    fn legacy_rules_split_once_and_keep_custom_settings() {
+        let mut rules = vec![
+            json!({"id":"demo","enabled":false,"trigger":{"type":"follow"},
+                "action":{"clip":10,"treeActions":["bloom"],"windStrength":1.7}}),
+            json!({"id":"demo-tree","action":{"lionEnabled":false,"treeActions":[]}}),
+        ];
+        separate_rules(&mut rules);
+        separate_rules(&mut rules);
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0]["action"]["treeActions"], json!([]));
+        assert_eq!(rules[0]["action"]["clip"], 10);
+        assert_eq!(rules[2]["id"], "demo-tree-tree");
+        assert_eq!(rules[2]["action"]["lionEnabled"], false);
+        assert_eq!(rules[2]["action"]["treeActions"], json!(["bloom"]));
+        assert_eq!(rules[2]["action"]["windStrength"], 1.7);
+        assert_eq!(rules[2]["enabled"], false);
+        assert_eq!(rules[2]["trigger"], rules[0]["trigger"]);
+    }
+
     #[test]fn cord_and_swing_stop_on_floor_or_detach_and_do_not_affect_plain_media(){
         let mut p=json!({"live":{"decay":false,"swing":true},"objects":[]});
         let mut o=json!({"id":7,"live":true,"type":"ball","x":350,"y":680,"size":90,"rot":23,"born":1000});
@@ -1219,5 +1421,123 @@ pub fn restore_preferences(project:&mut Value){let path=preference_path_for(crat
         assert!(e.age(&mut p, 12250));
         assert_eq!(p["live"]["lionRuntime"]["20"]["clip"], 21);
         assert_eq!(p["live"]["lionRuntime"]["20"]["queue"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn scene3d_tree_actions_trigger_without_lions_and_sync_runtime() {
+        let (mut e, mut p, r) = setup();
+        // Zero lions on stage, only a Tree 3D interaction rule triggered by Rose (giftId 5655)
+        p["objects"] = json!([]);
+        p["live"]["auto"] = json!(false);
+        p["live"]["lionRules"] = json!([
+            {
+                "id": "r-rose-tree",
+                "enabled": true,
+                "name": "Hoa Hồng -> Nở hoa + Tăng gió + Mưa cánh hoa",
+                "priority": 70,
+                "trigger": { "type": "gift_id", "giftIds": ["5655"] },
+                "target": { "mode": "all", "lionIds": [] },
+                "action": {
+                    "lionEnabled": false,
+                    "clip": 25,
+                    "treeActions": ["bloom", "wind_gust", "petal_storm", "garland_sweep", "festive_spin", "star_burst"],
+                    "treeDurationSec": 9,
+                    "windStrength": 2.3,
+                    "petalDensity": 64
+                },
+                "policy": { "interrupt": "immediate", "cooldownMs": 0, "returnToIdle": true }
+            }
+        ]);
+
+        let g = gift("u1", 5655, 1, "m-rose");
+        assert!(send(&mut e, &mut p, &r, &g, 2000));
+        let rt = &p["live"]["scene3dRuntime"];
+        assert_eq!(rt["bloomSeq"], 1);
+        assert_eq!(rt["windUntil"], 11000);
+        assert_eq!(rt["windStrength"], 2.3);
+        assert_eq!(rt["petalUntil"], 11000);
+        assert_eq!(rt["petalDensity"], 64);
+        assert_eq!(rt["garlandUntil"], 11000);
+        assert_eq!(rt["spinUntil"], 11000);
+        assert_eq!(rt["starUntil"], 11000);
+        assert!(p["live"]["giftBurstUntil"].as_u64().unwrap() >= 11000);
+
+        // test_lion_rule also works cleanly for Tree-only rules without any Lion on stage
+        assert!(e.test_lion_rule(&mut p, "r-rose-tree", 3000));
+        assert_eq!(p["live"]["scene3dRuntime"]["bloomSeq"], 2);
+
+        // sanitized clears transient runtime, while preserve_session keeps active runtime across undo/redo
+        let saved = sanitized(&p);
+        assert_eq!(saved["live"]["scene3dRuntime"], json!({}));
+        let mut restored = crate::project::blank();
+        preserve_session(&mut restored, &p);
+        assert_eq!(restored["live"]["scene3dRuntime"]["bloomSeq"], 2);
+    }
+
+    #[test]
+    fn member_join_triggers_tree_and_lion_with_every_n_and_vip_filter() {
+        let (mut e, mut p, r) = setup();
+        p["objects"] = json!([
+            {"id": 10, "type": "lion3d", "name": "Lân 1", "hidden": false}
+        ]);
+        p["live"]["lionRules"] = json!([
+            {
+                "id": "r-join-lion",
+                "enabled": true,
+                "priority": 35,
+                "trigger": { "type": "member_join", "everyN": 2, "memberFilter": "" },
+                "target": { "mode": "all", "lionIds": [] },
+                "action": {
+                    "lionEnabled": true,
+                    "clip": 26,
+                    "repeat": 1,
+                    "coupletOverride": {
+                        "enabled": true,
+                        "line1": "CHÀO MỪNG\n{sender}",
+                        "line2": "VÀO PHÒNG LIVE",
+                        "holdSeconds": 4.0
+                    }
+                },
+                "policy": { "interrupt": "queue", "cooldownMs": 0, "returnToIdle": true }
+            },
+            {
+                "id": "r-join-tree-vip",
+                "enabled": true,
+                "priority": 50,
+                "trigger": { "type": "member_join", "everyN": 1, "memberFilter": "vip_phuong" },
+                "target": { "mode": "all", "lionIds": [] },
+                "action": {
+                    "lionEnabled": false,
+                    "treeActions": ["bloom", "petal_storm"],
+                    "treeDurationSec": 7,
+                    "petalDensity": 48
+                },
+                "policy": { "interrupt": "immediate", "cooldownMs": 0, "returnToIdle": true }
+            }
+        ]);
+
+        let join = |nick: &str, uid: &str| Event {
+            kind: "tiktok.member".into(),
+            payload: json!({ "data": { "nickname": nick, "uniqueId": uid } }),
+        };
+
+        // 1st non-VIP join: everyN=2 has count=1, should not fire yet
+        assert!(!send(&mut e, &mut p, &r, &join("Khách 1", "guest1"), 1000));
+        assert!(p["live"]["lionRuntime"].get("10").is_none());
+
+        // 2nd join: everyN=2 reaches 2 -> fires Lion rule with {sender} couplet!
+        assert!(send(&mut e, &mut p, &r, &join("Minh Anh", "minh_anh"), 1200));
+        assert_eq!(p["live"]["lionRuntime"]["10"]["clip"], 26);
+        assert_eq!(p["live"]["lionRuntime"]["10"]["coupletText"], "CHÀO MỪNG\nMinh Anh");
+        assert!(p["live"]["scene3dRuntime"]["bloomSeq"].is_null());
+
+        // 3rd join matches VIP filter -> fires Tree 3D bloom + petal_storm immediately!
+        assert!(send(&mut e, &mut p, &r, &join("Phương Boss", "vip_phuong"), 1400));
+        assert_eq!(p["live"]["scene3dRuntime"]["bloomSeq"], 1);
+        assert_eq!(p["live"]["scene3dRuntime"]["petalDensity"], 48);
+
+        // test_lion_rule also simulates member_join cleanly
+        assert!(e.test_lion_rule(&mut p, "r-join-tree-vip", 2000));
+        assert_eq!(p["live"]["scene3dRuntime"]["bloomSeq"], 2);
     }
 }

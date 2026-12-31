@@ -9,7 +9,7 @@ pub fn choose_file(save: bool, image: bool) -> Option<PathBuf> {
     let filter: Vec<u16> = if image {
         "Media (ảnh / video)\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.webm;*.mp4;*.mov;*.mkv\0Ảnh\0*.png;*.jpg;*.jpeg;*.webp;*.gif\0Video\0*.webm;*.mp4;*.mov;*.mkv\0\0"
     } else {
-        "Dự án Festival (*.json)\0*.json\0\0"
+        "Dự án Festival\0*.json\0\0"
     }
     .encode_utf16()
     .collect();
@@ -74,7 +74,7 @@ pub fn choose_png_save(suggested: &str) -> Option<PathBuf> {
 pub fn choose_3d_module() -> Option<PathBuf> {
     let mut file = vec![0u16; 32768];
     let filter: Vec<u16> =
-        "Mô-đun 3D Eteru (*.fgs3d; *.vfx.json)\0*.fgs3d;*.json\0Gói mô-đun 3D (*.fgs3d)\0*.fgs3d\0Preset Eteru (*.vfx.json)\0*.json\0\0"
+        "Mẫu 3D\0*.fgs3d;*.json\0Gói mẫu 3D\0*.fgs3d\0Mẫu hiệu ứng 3D\0*.json\0\0"
             .encode_utf16()
             .collect();
     let mut request = OPENFILENAMEW {

@@ -212,11 +212,11 @@ fn connect() -> Result<WebSocket<TcpStream>, String> {
 fn connect_to(address: SocketAddr, config: &Value) -> Result<WebSocket<TcpStream>, String> {
     let port = address.port();
     let stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))
-        .map_err(|_| "OBS · chờ mở OBS / bật WebSocket".to_string())?;
+        .map_err(|_| "OBS · chờ mở OBS và bật điều khiển từ xa".to_string())?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).map_err(|_| "OBS · lỗi socket")?;
     stream.set_write_timeout(Some(Duration::from_secs(2))).map_err(|_| "OBS · lỗi socket")?;
     let (mut socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}"), stream)
-        .map_err(|_| "OBS · lỗi bắt tay WebSocket")?;
+        .map_err(|_| "OBS · chưa thể kết nối")?;
     let hello = read(&mut socket)?;
     if hello["op"] != 0 { return Err("OBS · cần OBS WebSocket v5".into()); }
     let mut identify = json!({"rpcVersion":1,"eventSubscriptions":0});

@@ -23,6 +23,7 @@ use crate::{
     geom::pos2,
     interaction::Target,
     layers,
+    license,
     live,
     media,
     obs,
@@ -51,11 +52,13 @@ pub struct Studio {
     pub tiktok: tiktok::Service,
     pub remote: remote_config::Service,
     pub updater: updater::Service,
+    pub license: license::Service,
     pub live_engine: live::Engine,
     pub output: Option<output::Output>,
     pub artwork: Artwork,
     pub vault: Arc<RwLock<AssetVault>>,
     pub ready_gate: Arc<AtomicBool>,
+    vault_ready: bool,
     pub project: Value,
     undo: Vec<Value>,
     redo: Vec<Value>,
@@ -77,6 +80,7 @@ impl Studio {
 
         let mut initial_project = project::blank();
         live::restore_preferences(&mut initial_project);
+        live::separate_project_rules(&mut initial_project);
 
         let output = match output::Output::start(
             vault.clone(),
@@ -98,17 +102,20 @@ impl Studio {
         let tiktok = tiktok::Service::new(wake.clone());
         let remote = remote_config::Service::start(wake.clone());
         let updater = updater::Service::start(wake.clone());
+        let license = license::Service::new();
 
         Self {
             obs,
             tiktok,
             remote,
             updater,
+            license,
             live_engine: live::Engine::default(),
             output,
             artwork,
             vault,
             ready_gate,
+            vault_ready: false,
             project: initial_project,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -136,6 +143,11 @@ impl Studio {
 
     fn is_ready(&self) -> bool {
         self.ready_gate.load(Ordering::Relaxed)
+    }
+
+    fn update_ready_gate(&self) {
+        self.ready_gate
+            .store(self.vault_ready && self.license.is_active(), Ordering::Relaxed);
     }
 
     fn bump(&mut self) {
@@ -254,6 +266,8 @@ impl Studio {
             "version": env!("CARGO_PKG_VERSION"),
             "proForever": true,
             "ready": self.is_ready(),
+            "vaultReady": self.vault_ready,
+            "license": self.license.snapshot_json(),
             "activeSeason": self.artwork.active_season,
             "season": self.active_season_json(),
             "vaultSync": self.remote.snapshot_json(),
@@ -278,6 +292,8 @@ impl Studio {
             "version": env!("CARGO_PKG_VERSION"),
             "proForever": true,
             "ready": self.is_ready(),
+            "vaultReady": self.vault_ready,
+            "license": self.license.snapshot_json(),
             "activeSeason": self.artwork.active_season,
             "season": self.active_season_json(),
             "vaultSync": self.remote.snapshot_json(),
@@ -325,6 +341,13 @@ impl Studio {
         let mut catalog_updated = false;
         let mut notice: Option<String> = None;
 
+        // 0. Propagate remote license activation endpoint from config/flags.json
+        let remote_snap = self.remote.snapshot();
+        if !remote_snap.license_activate_url.is_empty() {
+            self.license
+                .set_remote_activate_url(&remote_snap.license_activate_url);
+        }
+
         // 1. Handle remote feature-flag / encrypted vault sync events
         for sync_ev in self.remote.drain_events() {
             match sync_ev {
@@ -335,7 +358,7 @@ impl Studio {
                     asset_version,
                 } => {
                     let prev_season = self.artwork.active_season.clone();
-                    let was_ready = self.is_ready();
+                    let was_vault_ready = self.vault_ready;
                     let loaded = self
                         .vault
                         .write()
@@ -345,13 +368,16 @@ impl Studio {
                         Ok(()) => {
                             if let Err(err) = self.artwork.reload_from_vault() {
                                 eprintln!("Lỗi nạp Artwork từ Vault: {err}");
-                                self.ready_gate.store(false, Ordering::Relaxed);
+                                self.vault_ready = false;
+                                self.update_ready_gate();
                             } else {
-                                self.ready_gate.store(true, Ordering::Relaxed);
-                                if !was_ready || prev_season != season_id {
+                                self.vault_ready = true;
+                                self.update_ready_gate();
+                                if !was_vault_ready || prev_season != season_id {
                                     let _ = live::save_preferences(&self.project);
                                     let mut fresh = project::blank_for_season(&season_id);
                                     live::restore_preferences(&mut fresh);
+                                    live::separate_project_rules(&mut fresh);
                                     self.project = fresh;
                                     self.undo.clear();
                                     self.redo.clear();
@@ -370,7 +396,7 @@ impl Studio {
                                 self.bump();
                                 project_dirty = true;
                                 catalog_updated = true;
-                                if was_ready && prev_season != season_id {
+                                if was_vault_ready && prev_season != season_id {
                                     notice = Some(format!(
                                         "Cấu hình máy chủ đã chuyển sang chủ đề {}.",
                                         self.artwork.season_spec().labels.display_name
@@ -380,13 +406,15 @@ impl Studio {
                         }
                         Err(err) => {
                             eprintln!("Lỗi mở gói .fgspack: {err}");
-                            self.ready_gate.store(false, Ordering::Relaxed);
+                            self.vault_ready = false;
+                            self.update_ready_gate();
                             notice = Some(err);
                         }
                     }
                 }
                 SyncEvent::Blocked { message, .. } => {
-                    self.ready_gate.store(false, Ordering::Relaxed);
+                    self.vault_ready = false;
+                    self.update_ready_gate();
                     if let Ok(mut v) = self.vault.write() {
                         v.clear();
                     }
@@ -406,9 +434,13 @@ impl Studio {
             if !live_gifts.is_empty() {
                 let added = self.artwork.merge_live_gifts(&live_gifts);
                 let total_gifts = self.artwork.items("gifts").len();
-                self.catalog_status = format!("{total_gifts} quà · Đồng bộ từ TikTok LIVE");
+                self.catalog_status = format!("{total_gifts} quà · Đã đồng bộ từ TikTok");
+                if let Some(output) = &self.output {
+                    output.set_catalog(&self.artwork.catalog);
+                }
                 if added > 0 {
                     catalog_updated = true;
+                    notice = Some(format!("Đã đồng bộ thêm {added} quà mới từ TikTok (Tổng {total_gifts} quà)."));
                 }
             }
 
@@ -417,6 +449,14 @@ impl Studio {
                 && let Some(region) = self.sync_tree()
             {
                 for event in events {
+                    if self.artwork.learn_gift_from_event(&event) {
+                        catalog_updated = true;
+                        let total_gifts = self.artwork.items("gifts").len();
+                        self.catalog_status = format!("{total_gifts} quà · Tự cập nhật từ TikTok LIVE");
+                        if let Some(output) = &self.output {
+                            output.set_catalog(&self.artwork.catalog);
+                        }
+                    }
                     // Pro Forever: unlimited LIVE gifts + all 5 heart milestone effects!
                     if self.live_engine.process(
                         &mut self.project,
@@ -466,13 +506,14 @@ impl Studio {
         self.publish_obs();
 
         let sig = format!(
-            "{}:{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}:{}",
             ready,
+            self.vault_ready,
+            self.license.snapshot_json(),
             self.remote.snapshot_json(),
             self.updater.snapshot_json(),
             self.obs_json(),
             self.tiktok_json(),
-            self.media_reply.is_some()
         );
         let status_changed = sig != self.last_status_sig;
         self.last_status_sig = sig;
@@ -539,13 +580,35 @@ impl Studio {
                 }
                 return Ok(self.full_snapshot(None));
             }
+            "activateLicense" => {
+                let key = payload["key"].as_str().unwrap_or("");
+                self.license.activate(key)?;
+                self.update_ready_gate();
+                if self.is_ready() {
+                    self.sync_tree();
+                    self.bump();
+                }
+                self.publish_obs();
+                return Ok(self.full_snapshot(Some("Kích hoạt bản quyền Pro thành công!")));
+            }
+            "deactivateLicenseLocal" => {
+                self.license.deactivate_local()?;
+                self.update_ready_gate();
+                self.publish_obs();
+                return Ok(self.full_snapshot(Some(
+                    "Đã gỡ bản quyền khỏi máy này. Bạn có thể kích hoạt lại bằng key cũ hoặc nhập key mới.",
+                )));
+            }
+            "licenseStatus" => {
+                return Ok(self.status_snapshot(None));
+            }
             "vaultRefresh" => {
                 self.remote.refresh();
-                return Ok(self.status_snapshot(Some("Đang kiểm tra lại cấu hình mùa từ GitHub…")));
+                return Ok(self.status_snapshot(Some("Đang kiểm tra lại cấu hình mùa…")));
             }
             "updateCheck" => {
                 self.updater.check_now();
-                return Ok(self.status_snapshot(Some("Đang kiểm tra phiên bản mới từ GitHub…")));
+                return Ok(self.status_snapshot(Some("Đang kiểm tra phiên bản mới…")));
             }
             "updateInstall" => {
                 self.updater.install_update();
@@ -555,6 +618,9 @@ impl Studio {
         }
 
         if !self.is_ready() {
+            if !self.license.is_active() {
+                return Err("Ứng dụng chưa được kích hoạt bản quyền. Vui lòng nhập Key để tiếp tục.".into());
+            }
             return Err("Kho tài nguyên mùa đang đồng bộ hoặc tạm ngưng. Vui lòng chờ hoàn tất.".into());
         }
 
@@ -575,6 +641,10 @@ impl Studio {
             "tiktokDisconnect" => {
                 self.tiktok.disconnect();
                 Ok(self.status_snapshot(Some("Đã ngắt kết nối TikTok LIVE.")))
+            }
+            "refreshTikTokGifts" => {
+                self.tiktok.request_gifts_refresh()?;
+                Ok(self.status_snapshot(Some("Đang tải đầy đủ danh sách quà mới nhất từ TikTok…")))
             }
             "renameProject" => {
                 let name = payload["name"].as_str().unwrap_or("").trim();
@@ -615,6 +685,7 @@ impl Studio {
                     })?;
                 self.checkpoint();
                 self.project = loaded;
+                live::separate_project_rules(&mut self.project);
                 if self.project["name"].as_str().is_none_or(|s| s.trim().is_empty()) {
                     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Dự án Festival");
                     self.project["name"] = json!(stem);
@@ -698,16 +769,16 @@ impl Studio {
                     output.set_catalog(&self.artwork.catalog);
                 }
                 self.bump();
-                let name = imported["name"].as_str().unwrap_or("Mô-đun 3D");
+                let name = imported["name"].as_str().unwrap_or("Mẫu 3D");
                 let kind_label = if imported["kind"] == "actor3d" { "Lân / Nhân vật 3D" } else { "Cây 3D" };
                 let mut snap = self.full_snapshot(Some(&format!(
-                    "Đã import & mã hóa {kind_label}: {name}"
+                    "Đã thêm {kind_label}: {name}"
                 )));
                 snap["imported3d"] = imported;
                 Ok(snap)
             }
             "deleteUser3dModule" => {
-                let id = payload["id"].as_str().ok_or("Thiếu mã mô-đun 3D cần xóa.")?;
+                let id = payload["id"].as_str().ok_or("Thiếu mã mẫu 3D cần xóa.")?;
                 let removed = self
                     .vault
                     .write()
@@ -723,9 +794,9 @@ impl Studio {
                     self.publish_obs();
                 }
                 Ok(self.full_snapshot(Some(if removed {
-                    "Đã xóa mô-đun 3D đã import."
+                    "Đã xóa mẫu 3D."
                 } else {
-                    "Không tìm thấy mô-đun 3D để xóa."
+                    "Không tìm thấy mẫu 3D để xóa."
                 })))
             }
             "setTree3d" => {
@@ -822,7 +893,7 @@ impl Studio {
             "addLion3d" => {
                 let current_lions = self.objects().iter().filter(|o| o["type"] == "lion3d").count();
                 if current_lions >= 6 {
-                    return Err("Tối đa 6 Con Lân 3D xuất hiện cùng lúc để giữ hiệu năng mượt 60 FPS.".into());
+                    return Err("Tối đa 6 Con Lân 3D xuất hiện cùng lúc.".into());
                 }
                 let actor_id = payload["actorId"].as_str().unwrap_or("lan-do-son");
                 let actor = self
@@ -1016,6 +1087,7 @@ impl Studio {
                     "intensity",
                     "born",
                     "treeAttached",
+                    "manualSize",
                     "light",
                     "sat",
                     "hue",
@@ -1054,6 +1126,9 @@ impl Studio {
                     if ALLOWED.contains(&k.as_str()) {
                         self.project["objects"][index][k] = v.clone();
                     }
+                }
+                if fields.contains_key("size") && self.project["objects"][index]["live"] == true {
+                    self.project["objects"][index]["manualSize"] = json!(true);
                 }
                 if fields.contains_key("anim") && self.project["objects"][index]["anim"] == 10 {
                     if self.project["objects"][index]["born"].is_null() {
@@ -1143,7 +1218,7 @@ impl Studio {
                         return Err("Tối đa 6 Con Lân 3D xuất hiện cùng lúc.".into());
                     }
                     let old_x = project::number(&duplicate, "x3d", 0.0) as f64;
-                    duplicate["x3d"] = json!((if old_x >= 0.0 { old_x - 1.4 } else { old_x + 1.4 }).clamp(-2.8, 2.8));
+                    duplicate["x3d"] = json!((if old_x >= 0.0 { old_x - 1.4 } else { old_x + 1.4 }).clamp(-4.2, 4.2));
                     duplicate["manualSeq"] = json!(0);
                 }
                 if let Some(map) = duplicate.as_object_mut() {
@@ -1266,6 +1341,9 @@ impl Studio {
                         };
                         self.project["live"][k] = value;
                     }
+                }
+                if fields.contains_key("lionRules") {
+                    live::separate_project_rules(&mut self.project);
                 }
                 self.sync_tree();
                 self.bump();
@@ -1399,42 +1477,76 @@ impl Studio {
             "saveLionRules" => {
                 let rules = payload["rules"]
                     .as_array()
-                    .ok_or("Danh sách quy tắc Múa Lân không hợp lệ.")?
+                    .ok_or("Danh sách quy tắc tương tác 3D không hợp lệ.")?
                     .clone();
                 live::ensure(&mut self.project);
                 self.checkpoint();
                 self.project["live"]["lionRules"] = json!(rules);
+                live::separate_project_rules(&mut self.project);
                 self.bump();
                 self.publish_obs();
-                Ok(self.full_snapshot(Some("Đã lưu quy tắc Múa Lân.")))
+                Ok(self.full_snapshot(Some("Đã lưu quy tắc tương tác 3D.")))
             }
             "applyTetLionRulePresets" => {
                 live::ensure(&mut self.project);
+                let tree = payload["target"] == "trees";
+                let event = payload["event"].as_str().unwrap_or("gift_coins");
+                let mut presets = live::default_tet_lion_rules();
+                live::separate_rules(&mut presets);
+                let mut rules = self.project["live"]["lionRules"].as_array().cloned().unwrap_or_default();
+                let before = rules.len();
+                for mut preset in presets {
+                    if (preset["action"]["lionEnabled"] == false) != tree
+                        || preset["trigger"]["type"] != event
+                        || rules.iter().any(|r| r["id"] == preset["id"])
+                    {
+                        continue;
+                    }
+                    if let Some(name) = preset["name"].as_str().and_then(|s| s.split('→').next()) {
+                        preset["name"] = json!(name.trim());
+                    }
+                    rules.push(preset);
+                }
+                if rules.len() == before {
+                    return Ok(self.status_snapshot(Some("Các luật mẫu đã có trong nhóm này.")));
+                }
                 self.checkpoint();
-                self.project["live"]["lionRules"] = json!(live::default_tet_lion_rules());
+                self.project["live"]["lionRules"] = json!(rules);
                 self.bump();
                 self.publish_obs();
-                Ok(self.full_snapshot(Some("Đã áp dụng 4 quy tắc mẫu Múa Lân ngày Tết.")))
+                Ok(self.full_snapshot(Some("Đã thêm luật mẫu vào nhóm đang chọn.")))
             }
             "testLionRule" => {
                 let rule_id = payload["ruleId"].as_str().ok_or("Thiếu mã quy tắc cần thử.")?;
-                let has_lion = self.objects().iter().any(|o| o["type"] == "lion3d" && o["hidden"] != true);
-                if !has_lion {
-                    return Err("Hãy thêm ít nhất 1 Con Lân 3D từ Thư viện trước khi thử quy tắc.".into());
-                }
                 if self.live_engine.test_lion_rule(&mut self.project, rule_id, live::now()) {
                     self.bump();
                     self.publish_obs();
-                    Ok(self.full_snapshot(Some("Đang chạy thử quy tắc Múa Lân trên sân khấu & OBS…")))
+                    Ok(self.full_snapshot(Some("Đang chạy thử hiệu ứng tương tác 3D trên sân khấu & OBS…")))
                 } else {
-                    Err("Quy tắc chưa có Con Lân mục tiêu hợp lệ đang hiển thị.".into())
+                    Err(if payload["target"] == "trees" {
+                        "Hãy chọn ít nhất một hiệu ứng cho cây."
+                    } else {
+                        "Hãy thêm hoặc bật hiển thị Lân đã chọn để thử bài múa."
+                    }.into())
                 }
             }
             "clearLionQueue" => {
-                live::clear_lion_runtime(&mut self.project);
+                match payload["target"].as_str() {
+                    Some("trees") => {
+                        let live = &mut self.project["live"];
+                        if live["scene3dRuntime"]["starUntil"].is_number()
+                            && live["scene3dRuntime"]["starUntil"] == live["giftBurstUntil"]
+                        {
+                            live["giftBurstUntil"] = json!(0);
+                        }
+                        live["scene3dRuntime"] = json!({});
+                    }
+                    Some("lions") => self.project["live"]["lionRuntime"] = json!({}),
+                    _ => live::clear_lion_runtime(&mut self.project),
+                }
                 self.bump();
                 self.publish_obs();
-                Ok(self.full_snapshot(Some("Đã dọn hàng đợi hành động Múa Lân.")))
+                Ok(self.full_snapshot(Some("Đã dừng hiệu ứng đang chạy.")))
             }
             "clearLive" => {
                 let test_only = payload["testOnly"].as_bool().unwrap_or(false);

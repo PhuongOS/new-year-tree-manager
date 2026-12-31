@@ -227,13 +227,10 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     let query_token = query.split('&').find_map(|pair| pair.strip_prefix("t="));
 
     match path.strip_prefix(PREFIX).unwrap_or("") {
-        "index.html" => respond(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            include_bytes!("overlay.html"),
-            "",
-        ),
+        "index.html" => match dev_asset!("src/output/overlay.html") {
+            Some(html) => respond_nostore(&mut stream, "text/html; charset=utf-8", &html),
+            None => respond(&mut stream, "404 Not Found", "text/plain", b"Missing overlay", ""),
+        },
         "catalog" => {
             let catalog = state.lock().unwrap().catalog.clone();
             respond(&mut stream, "200 OK", "application/json; charset=utf-8", catalog.as_slice(), "")
@@ -271,18 +268,16 @@ fn handle(mut stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
             }
         }
         "3d/stage.js" => {
-            let (allowed, vault) = {
+            let allowed = {
                 let st = state.lock().unwrap();
-                let ok = st.ready_gate.load(Ordering::Relaxed) && query_token == Some(st.token.as_str());
-                (ok, st.vault.clone())
+                st.ready_gate.load(Ordering::Relaxed) && query_token == Some(st.token.as_str())
             };
             if !allowed {
                 return respond(&mut stream, "403 Forbidden", "text/plain", b"Forbidden", "");
             }
-            let body = vault.read().ok().and_then(|v| v.stage3d_js().ok());
-            match body {
-                Some(bytes) => respond_nostore(&mut stream, "application/javascript; charset=utf-8", &bytes),
-                None => respond(&mut stream, "404 Not Found", "text/plain", b"Not found", ""),
+            match dev_asset!("src/stage3d/fgs-3d-stage.js") {
+                Some(js) => respond_nostore(&mut stream, "application/javascript; charset=utf-8", &js),
+                None => respond(&mut stream, "404 Not Found", "text/plain", b"Missing stage", ""),
             }
         }
         file if file.starts_with("3d/module/") && file.ends_with(".js") => {
@@ -518,7 +513,7 @@ mod tests {
         assert_eq!(client.get(format!("{base}3d/stage.js")).send().unwrap().status(), 403);
         let stage_ok = client.get(format!("{base}3d/stage.js?t={token}")).send().unwrap();
         assert_eq!(stage_ok.status(), 200);
-        assert_eq!(stage_ok.text().unwrap(), "/*STAGE_3D*/");
+        assert!(stage_ok.text().unwrap().contains("FGS3DStage"));
         // Tet modules NOT loaded during Noel -> 404
         assert_eq!(client.get(format!("{base}3d/module/mai-eteru-v4.js?t={token}")).send().unwrap().status(), 404);
 

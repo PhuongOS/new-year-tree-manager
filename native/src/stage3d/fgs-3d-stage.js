@@ -241,6 +241,108 @@
     return selectWellSpacedCandidates(candidates, maxCount);
   }
 
+  /**
+   * Computes a tight local-space bounding box for a 3D model (Tree or Actor),
+   * explicitly sampling Mesh geometries & InstancedMesh matrices while excluding
+   * drifting particle clouds (`Petals`, `Points`, `SkeletonHelper`, `FGS_GarlandSweep`).
+   */
+  function computeTightLocalBounds(THREE, root, fallbackBox = null) {
+    const defBox = fallbackBox || {
+      min: { x: -2.2, y: 0, z: -2.0 },
+      max: { x: 2.2, y: 3.6, z: 2.0 },
+    };
+    if (!root || typeof root.traverse !== 'function') {
+      return {
+        min: { ...defBox.min },
+        max: { ...defBox.max },
+        center: {
+          x: (defBox.min.x + defBox.max.x) * 0.5,
+          y: (defBox.min.y + defBox.max.y) * 0.5,
+          z: (defBox.min.z + defBox.max.z) * 0.5,
+        },
+      };
+    }
+    root.updateMatrixWorld(true);
+    const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    const mat = new THREE.Matrix4();
+    const rel = new THREE.Matrix4();
+    const v = new THREE.Vector3();
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let found = false;
+
+    const expandPoint = (x, y, z, pad = 0) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+      found = true;
+      if (x - pad < minX) minX = x - pad;
+      if (y - pad < minY) minY = y - pad;
+      if (z - pad < minZ) minZ = z - pad;
+      if (x + pad > maxX) maxX = x + pad;
+      if (y + pad > maxY) maxY = y + pad;
+      if (z + pad > maxZ) maxZ = z + pad;
+    };
+
+    root.traverse((obj) => {
+      if (!obj || !obj.visible) return;
+      const name = String(obj.name || '');
+      if (obj.isPoints || obj.isSkeletonHelper || /^(Petals|FGS_GarlandSweep)$/i.test(name)) return;
+      if (obj.isInstancedMesh && obj.count > 0 && typeof obj.getMatrixAt === 'function') {
+        rel.multiplyMatrices(invRoot, obj.matrixWorld);
+        const step = Math.max(1, Math.floor(obj.count / 1200));
+        const pad = /flower|bud/i.test(name) ? 0.08 : 0.04;
+        for (let i = 0; i < obj.count; i += step) {
+          obj.getMatrixAt(i, mat);
+          v.setFromMatrixPosition(mat).applyMatrix4(rel);
+          expandPoint(v.x, v.y, v.z, pad);
+        }
+        // Always include last instance so tail branches are never clipped
+        obj.getMatrixAt(obj.count - 1, mat);
+        v.setFromMatrixPosition(mat).applyMatrix4(rel);
+        expandPoint(v.x, v.y, v.z, pad);
+      } else if (obj.isMesh && obj.geometry) {
+        if (!obj.geometry.boundingBox && typeof obj.geometry.computeBoundingBox === 'function') {
+          obj.geometry.computeBoundingBox();
+        }
+        const bb = obj.geometry.boundingBox;
+        if (bb && !bb.isEmpty()) {
+          rel.multiplyMatrices(invRoot, obj.matrixWorld);
+          const xs = [bb.min.x, bb.max.x];
+          const ys = [bb.min.y, bb.max.y];
+          const zs = [bb.min.z, bb.max.z];
+          for (let xi = 0; xi < 2; xi++) {
+            for (let yi = 0; yi < 2; yi++) {
+              for (let zi = 0; zi < 2; zi++) {
+                v.set(xs[xi], ys[yi], zs[zi]).applyMatrix4(rel);
+                expandPoint(v.x, v.y, v.z, 0.02);
+              }
+            }
+          }
+        }
+      }
+    });
+
+    if (!found) {
+      return {
+        min: { ...defBox.min },
+        max: { ...defBox.max },
+        center: {
+          x: (defBox.min.x + defBox.max.x) * 0.5,
+          y: (defBox.min.y + defBox.max.y) * 0.5,
+          z: (defBox.min.z + defBox.max.z) * 0.5,
+        },
+      };
+    }
+    return {
+      min: { x: minX, y: minY, z: minZ },
+      max: { x: maxX, y: maxY, z: maxZ },
+      center: {
+        x: (minX + maxX) * 0.5,
+        y: (minY + maxY) * 0.5,
+        z: (minZ + maxZ) * 0.5,
+      },
+    };
+  }
+
   function computeAutoAnchors(THREE, provider, maxCount = 50) {
     if (!provider) return [];
     if (Array.isArray(provider.paths) && provider.paths.length > 0) {
@@ -274,17 +376,21 @@
     const scene = new THREE.Scene();
     const camera = new THREE.OrthographicCamera(-BASE_WORLD_HALF_X, BASE_WORLD_HALF_X, BASE_HALF_Y, -BASE_HALF_Y, 0.01, 60);
 
-    // Tree root wrapper (positioned/scaled by project treeX/treeY/treeScale/treeRot)
+    // Tree root wrapper (pivots around the tree's true geometric center so rotation & resize hug tightly!)
     const treePivot = new THREE.Group();
     treePivot.name = 'FGS_TreePivot';
     scene.add(treePivot);
+
+    const treeInnerOffset = new THREE.Group();
+    treeInnerOffset.name = 'FGS_TreeCenterOffset';
+    treePivot.add(treeInnerOffset);
 
     // Lions root wrapper (shares exact 3D world space + Z-buffer with treePivot)
     const lionsPivot = new THREE.Group();
     lionsPivot.name = 'FGS_LionsPivot';
     scene.add(lionsPivot);
 
-    // Optional heart-milestone 3D garland sweep ribbon around the tree
+    // Optional heart-milestone / TikTok-event 3D garland sweep ribbon around the tree
     let garlandMesh = null;
     let garlandPoints = null;
 
@@ -292,6 +398,8 @@
       key: null,
       moduleId: null,
       instance: null,
+      baseCfg: {},
+      localBounds: { min: { x: -2.2, y: 0, z: -2.0 }, max: { x: 2.2, y: 3.6, z: 2.0 }, center: { x: 0, y: 1.8, z: 0 } },
       anchors: [],
       anchorProvider: null,
       customOffsets: {},
@@ -299,8 +407,12 @@
       treeY: 0,
       treeScale: 100,
       treeRot: 0,
+      spinY: 0,
       viewOpts: { yawDeg: 0, pitchDeg: 7, zoom: 1 },
       milestone: { effects: [], startedAt: 0, untilAt: 0, seq: 0 },
+      sceneFx: {},
+      lastBloomSeq: 0,
+      lastSceneBloomSeq: 0,
     };
 
     /** @type {Map<number, { id: number, moduleId: string, instance: any }>} */
@@ -337,10 +449,39 @@
       const worldPerPxY = (2 * cp.halfY) / STAGE_H;
       const dx = num(treeState.treeX, 0) * worldPerPxX;
       const dy = -num(treeState.treeY, 0) * worldPerPxY;
-      treePivot.position.set(dx, dy, 0);
+      const c = treeState.localBounds?.center || { x: 0, y: 1.8, z: 0 };
+      treeInnerOffset.position.set(-c.x, -c.y, -c.z);
+      treePivot.position.set(c.x + dx, c.y + dy, c.z);
       treePivot.scale.setScalar(scale);
-      treePivot.rotation.set(0, 0, (-num(treeState.treeRot, 0) * Math.PI) / 180);
+      treePivot.rotation.set(0, num(treeState.spinY, 0), (-num(treeState.treeRot, 0) * Math.PI) / 180);
       treePivot.updateMatrixWorld(true);
+    }
+
+    function refreshTreeLocalBounds() {
+      if (!treeState.instance) {
+        treeState.localBounds = {
+          min: { x: -2.2, y: 0, z: -2.0 },
+          max: { x: 2.2, y: 3.6, z: 2.0 },
+          center: { x: 0, y: 1.8, z: 0 },
+        };
+        return;
+      }
+      // Measure in neutral unrotated/unscaled local space so bounds never drift with transforms
+      const prevPos = treePivot.position.clone();
+      const prevScale = treePivot.scale.clone();
+      const prevRot = treePivot.rotation.clone();
+      const prevOff = treeInnerOffset.position.clone();
+      treePivot.position.set(0, 0, 0);
+      treePivot.scale.set(1, 1, 1);
+      treePivot.rotation.set(0, 0, 0);
+      treeInnerOffset.position.set(0, 0, 0);
+      treePivot.updateMatrixWorld(true);
+      treeState.localBounds = computeTightLocalBounds(THREE, treeState.instance.group);
+      treePivot.position.copy(prevPos);
+      treePivot.scale.copy(prevScale);
+      treePivot.rotation.copy(prevRot);
+      treeInnerOffset.position.copy(prevOff);
+      applyTreeTransform();
     }
 
     function rebuildAutoAnchors() {
@@ -349,6 +490,7 @@
         treeState.anchorProvider = null;
         return;
       }
+      refreshTreeLocalBounds();
       const provider = typeof treeState.instance.getAnchorProvider === 'function'
         ? treeState.instance.getAnchorProvider()
         : { group: treeState.instance.group };
@@ -376,14 +518,24 @@
       garlandPoints = new THREE.Points(geo, mat);
       garlandPoints.name = 'FGS_GarlandSweep';
       garlandPoints.visible = false;
-      treePivot.add(garlandPoints);
+      treeInnerOffset.add(garlandPoints);
       garlandMesh = { geo, mat, count };
+    }
+
+    function fxWindowEnvelope(nowMs, fromMs, untilMs) {
+      if (!untilMs || untilMs <= nowMs) return 0;
+      const start = fromMs > 0 ? fromMs : Math.max(0, untilMs - 8000);
+      const elapsedS = Math.max(0, (nowMs - start) / 1000);
+      const leftS = Math.max(0, (untilMs - nowMs) / 1000);
+      return clamp(Math.min(elapsedS / 0.45, leftS / 0.65), 0, 1);
     }
 
     function updateGarland(nowMs) {
       const ms = treeState.milestone;
-      const active = ms && ms.untilAt > nowMs && Array.isArray(ms.effects) && ms.effects.includes('garland_sweep');
-      if (!active || !treeState.instance) {
+      const sfx = treeState.sceneFx || {};
+      const msActive = ms && ms.untilAt > nowMs && Array.isArray(ms.effects) && ms.effects.includes('garland_sweep');
+      const sfxActive = num(sfx.garlandUntil, 0) > nowMs;
+      if ((!msActive && !sfxActive) || !treeState.instance) {
         if (garlandPoints) garlandPoints.visible = false;
         return;
       }
@@ -391,9 +543,17 @@
       garlandPoints.visible = true;
       const pos = garlandMesh.geo.attributes.position;
       const col = garlandMesh.geo.attributes.color;
-      const elapsedS = Math.max(0, (nowMs - ms.startedAt) / 1000);
-      const leftS = Math.max(0, (ms.untilAt - nowMs) / 1000);
+      const startMs = sfxActive ? num(sfx.garlandFrom, nowMs - 500) : num(ms.startedAt, nowMs - 500);
+      const untilMs = Math.max(msActive ? num(ms.untilAt, 0) : 0, sfxActive ? num(sfx.garlandUntil, 0) : 0);
+      const elapsedS = Math.max(0, (nowMs - startMs) / 1000);
+      const leftS = Math.max(0, (untilMs - nowMs) / 1000);
       const env = clamp(Math.min(elapsedS / 0.5, leftS / 0.6), 0, 1);
+      const lb = treeState.localBounds;
+      const cx = lb ? lb.center.x : 0;
+      const cz = lb ? lb.center.z : 0;
+      const baseY = lb ? lb.min.y + 0.25 : 0.35;
+      const spanY = lb ? Math.max(1.5, lb.max.y - lb.min.y - 0.3) : 3.25;
+      const maxR = lb ? Math.max(0.8, Math.hypot(lb.max.x - lb.min.x, lb.max.z - lb.min.z) * 0.36) : 2.2;
       const head = ((elapsedS % 3.2) / 3.2) * 1.25;
       const turns = 4.2;
       for (let i = 0; i < garlandMesh.count; i++) {
@@ -403,9 +563,9 @@
           ? clamp(1 - behind / 0.38, 0, 1) * clamp((behind + 0.04) / 0.04, 0, 1)
           : 0;
         const ang = u * Math.PI * 2 * turns + elapsedS * 1.3;
-        const r = 0.45 + 2.35 * Math.sin(Math.PI * Math.pow(u, 0.78));
-        const y = 0.35 + u * 3.25;
-        pos.setXYZ(i, Math.cos(ang) * r, y, Math.sin(ang) * r * 0.75);
+        const r = 0.35 + maxR * Math.sin(Math.PI * Math.pow(u, 0.78));
+        const y = baseY + u * spanY;
+        pos.setXYZ(i, cx + Math.cos(ang) * r, y, cz + Math.sin(ang) * r * 0.75);
         const inten = glow * env;
         col.setXYZ(i, inten * 1.0, inten * 0.86, inten * 0.35);
       }
@@ -415,19 +575,20 @@
 
     function disposeTree() {
       if (treeState.instance) {
-        treePivot.remove(treeState.instance.group);
+        treeInnerOffset.remove(treeState.instance.group);
         try { treeState.instance.dispose(); } catch {}
         treeState.instance = null;
       }
       treeState.key = null;
       treeState.moduleId = null;
+      treeState.baseCfg = {};
       treeState.anchors = [];
       treeState.anchorProvider = null;
     }
 
     /**
      * Mounts or updates the active 3D tree.
-     * `spec = { key, moduleId, defaults, options, transform, customOffsets, milestone }`
+     * `spec = { key, moduleId, defaults, options, transform, customOffsets, milestone, sceneFx }`
      */
     function syncTree(spec) {
       if (!spec || spec.hidden) {
@@ -438,10 +599,12 @@
       if (!mod || typeof mod.create !== 'function') return false;
 
       const mergedCfg = { ...(spec.defaults || {}), ...(spec.options || {}) };
+      treeState.baseCfg = { ...mergedCfg };
       if (treeState.key !== spec.key || treeState.moduleId !== spec.moduleId || !treeState.instance) {
         disposeTree();
+        treeState.baseCfg = { ...mergedCfg };
         const inst = mod.create(THREE, mergedCfg);
-        treePivot.add(inst.group);
+        treeInnerOffset.add(inst.group);
         treeState.key = spec.key;
         treeState.moduleId = spec.moduleId;
         treeState.instance = inst;
@@ -454,6 +617,18 @@
       if (spec.options?.bloomSeq && spec.options.bloomSeq !== treeState.lastBloomSeq) {
         treeState.lastBloomSeq = spec.options.bloomSeq;
         treeState.instance.triggerBloom?.();
+      }
+
+      const sfx = spec.sceneFx && typeof spec.sceneFx === 'object' ? spec.sceneFx : {};
+      treeState.sceneFx = sfx;
+      const sfxBloomSeq = num(sfx.bloomSeq, 0);
+      if (sfxBloomSeq > 0 && sfxBloomSeq !== treeState.lastSceneBloomSeq) {
+        treeState.lastSceneBloomSeq = sfxBloomSeq;
+        // Only animate bloom if event fired recently (avoid replaying stale bloom on OBS reconnect)
+        const firedAt = num(sfx.bloomAt, 0);
+        if (!firedAt || Date.now() - firedAt < 8000) {
+          treeState.instance.triggerBloom?.();
+        }
       }
 
       treeState.treeX = num(spec.transform?.treeX, 0);
@@ -512,24 +687,61 @@
     /**
      * Advances simulation clocks for tree + all lions once per animation frame.
      */
-    function step(nowMs = performance.now()) {
+    function step(nowMs = performance.now(), wallNowMs = Date.now()) {
       const dt = lastNow > 0 ? clamp((nowMs - lastNow) / 1000, 0, 0.1) : 0.016;
       lastNow = nowMs;
       elapsed += dt;
 
       if (treeState.instance) {
-        // Optional festive spin boost during heart milestone
-        const spinBoost =
-          treeState.milestone?.untilAt > nowMs &&
-          Array.isArray(treeState.milestone.effects) &&
-          treeState.milestone.effects.includes('festive_spin');
-        if (spinBoost) {
-          treePivot.rotation.y = Math.sin(elapsed * 1.4) * 0.16;
-        } else {
-          treePivot.rotation.y = 0;
+        const sfx = treeState.sceneFx || {};
+        const windEnv = fxWindowEnvelope(wallNowMs, num(sfx.windFrom, 0), num(sfx.windUntil, 0));
+        const petalEnv = fxWindowEnvelope(wallNowMs, num(sfx.petalFrom, 0), num(sfx.petalUntil, 0));
+        const spinEnv = Math.max(
+          treeState.milestone?.untilAt > wallNowMs &&
+            Array.isArray(treeState.milestone.effects) &&
+            treeState.milestone.effects.includes('festive_spin')
+            ? 1
+            : 0,
+          fxWindowEnvelope(wallNowMs, num(sfx.spinFrom, 0), num(sfx.spinUntil, 0)),
+        );
+
+        // Apply smooth non-destructive TikTok LIVE wind/petal boosts onto live tree config
+        const cfg = treeState.instance.config;
+        if (cfg && typeof cfg === 'object') {
+          const base = treeState.baseCfg || {};
+          const baseWindEn = num(base.WindEnabled, 1);
+          const baseWindStr = num(base.WindStrength, 1);
+          const baseGust = num(base.GustFrequency, 3);
+          const basePetalEn = num(base.PetalFallEnabled, 1);
+          const basePetalDen = num(base.PetalDensity, 18);
+          const baseAnimSpd = num(base.AnimationSpeed, 1);
+
+          if (windEnv > 0.001) {
+            const targetWind = clamp(num(sfx.windStrength, 2.0), 0.5, 2.5);
+            cfg.WindEnabled = 1;
+            cfg.WindStrength = baseWindStr + (Math.max(baseWindStr, targetWind) - baseWindStr) * windEnv;
+            cfg.GustFrequency = baseGust + (Math.max(baseGust, 6) - baseGust) * windEnv;
+            cfg.AnimationSpeed = baseAnimSpd + (Math.max(baseAnimSpd, 1.35) - baseAnimSpd) * windEnv;
+          } else {
+            cfg.WindEnabled = baseWindEn;
+            cfg.WindStrength = baseWindStr;
+            cfg.GustFrequency = baseGust;
+            cfg.AnimationSpeed = baseAnimSpd;
+          }
+
+          if (petalEnv > 0.001) {
+            const targetPetals = clamp(num(sfx.petalDensity, 60), 10, 64);
+            cfg.PetalFallEnabled = 1;
+            cfg.PetalDensity = Math.round(basePetalDen + (Math.max(basePetalDen, targetPetals) - basePetalDen) * petalEnv);
+          } else {
+            cfg.PetalFallEnabled = basePetalEn;
+            cfg.PetalDensity = basePetalDen;
+          }
         }
+
+        treeState.spinY = spinEnv > 0.001 ? Math.sin(elapsed * 1.45) * 0.22 * spinEnv : 0;
         treeState.instance.update(dt, elapsed);
-        updateGarland(nowMs);
+        updateGarland(wallNowMs);
       }
       for (const entry of lions.values()) {
         entry.instance.update(dt, elapsed);
@@ -577,9 +789,9 @@
           tmp.y += num(off.dy, 0);
           tmp.z += num(off.dz, 0);
         }
-        // Transform from tree local space -> world space -> 720x1280 screen space
+        // Transform from tree local space -> world space (via treeInnerOffset) -> 720x1280 screen space
         const localCopy = { x: tmp.x, y: tmp.y, z: tmp.z };
-        tmp.applyMatrix4(treePivot.matrixWorld);
+        tmp.applyMatrix4(treeInnerOffset.matrixWorld);
         const projected = tmp.clone().project(camera);
         const sx = (projected.x * 0.5 + 0.5) * STAGE_W;
         const sy = (0.5 - projected.y * 0.5) * STAGE_H;
@@ -592,6 +804,69 @@
         });
       }
       return out;
+    }
+
+    /**
+     * Computes the exact tight 720x1280 screen bounding box of the active 3D tree
+     * (hugging the real canopy & root bounds with zero fixed padding, aligned 1:1 with `treeRot`).
+     */
+    function getTreeScreenBox() {
+      if (!treeState.instance || !treeState.localBounds) return null;
+      applyTreeTransform();
+      const lb = treeState.localBounds;
+      const c = lb.center;
+      const scale = clamp(num(treeState.treeScale, 100), 10, 400) / 100;
+      const px = treePivot.position.x;
+      const py = treePivot.position.y;
+      const pz = treePivot.position.z;
+      const spinY = num(treeState.spinY, 0);
+      const cosS = Math.cos(spinY), sinS = Math.sin(spinY);
+
+      // Project unrotated (treeRot=0) local bounds centered at treePivot.position so CSS `rotate(treeRot)` matches 1:1
+      const xs = [lb.min.x - c.x, lb.max.x - c.x];
+      const ys = [lb.min.y - c.y, lb.max.y - c.y];
+      const zs = [lb.min.z - c.z, lb.max.z - c.z];
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      const v = new THREE.Vector3();
+      for (let xi = 0; xi < 2; xi++) {
+        for (let yi = 0; yi < 2; yi++) {
+          for (let zi = 0; zi < 2; zi++) {
+            const lx = xs[xi] * scale;
+            const ly = ys[yi] * scale;
+            const lz = zs[zi] * scale;
+            const rx = lx * cosS + lz * sinS + px;
+            const ry = ly + py;
+            const rz = -lx * sinS + lz * cosS + pz;
+            v.set(rx, ry, rz).project(camera);
+            const sx = (v.x * 0.5 + 0.5) * STAGE_W;
+            const sy = (0.5 - v.y * 0.5) * STAGE_H;
+            if (sx < minX) minX = sx;
+            if (sx > maxX) maxX = sx;
+            if (sy < minY) minY = sy;
+            if (sy > maxY) maxY = sy;
+          }
+        }
+      }
+      // Project exact pivot center so CSS rotation center aligns pixel-for-pixel with treePivot.rotation.z
+      const centerProj = new THREE.Vector3(px, py, pz).project(camera);
+      const pivotSx = (centerProj.x * 0.5 + 0.5) * STAGE_W;
+      const pivotSy = (0.5 - centerProj.y * 0.5) * STAGE_H;
+      const halfW = Math.max(27, Math.max(pivotSx - minX, maxX - pivotSx) + 6);
+      const halfH = Math.max(27, Math.max(pivotSy - minY, maxY - pivotSy) + 6);
+      const rotDeg = num(treeState.treeRot, 0);
+      return {
+        cx: pivotSx,
+        cy: pivotSy,
+        w: halfW * 2,
+        h: halfH * 2,
+        rotDeg,
+        rotRad: (rotDeg * Math.PI) / 180,
+        minX: pivotSx - halfW,
+        maxX: pivotSx + halfW,
+        minY: pivotSy - halfH,
+        maxY: pivotSy + halfH,
+        offset: 0,
+      };
     }
 
     /**
@@ -612,55 +887,94 @@
     }
 
     /**
-     * Converts a 2D pixel drag delta on the 720x1280 stage into Lion world delta `{ dx3d, dy3d }`.
+     * Converts a 2D pixel drag delta on the 720x1280 stage into Lion world delta `{ dx3d, dy3d }`,
+     * accounting for active camera zoom & pitch so dragging follows the pointer 1:1.
      */
     function screenDeltaToLionDelta(dxPx, dyPx) {
       const cp = computeCameraParams(treeState.viewOpts);
-      return {
-        dx3d: (dxPx * (2 * cp.halfX)) / STAGE_W,
-        dy3d: (-dyPx * (2 * cp.halfY)) / STAGE_H,
-      };
+      const worldDx = (dxPx * (2 * cp.halfX)) / STAGE_W;
+      const worldDy = (-dyPx * (2 * cp.halfY)) / STAGE_H;
+      const cosPitch = Math.max(0.35, Math.abs(Math.cos(cp.pitchRad)));
+      const cosYaw = Math.cos(cp.yawRad);
+      const dx3d = Math.abs(cosYaw) >= 0.35 ? worldDx / cosYaw : worldDx;
+      const dy3d = worldDy / cosPitch;
+      return { dx3d, dy3d };
     }
 
     /**
-     * Projects a Lion instance's approximate 3D bounding box into 720x1280 screen rectangle for hit-testing & selection box.
+     * Projects a Lion instance's LIVE world-transformed bounding box (following `LionRoot` dance travel,
+     * turns, jumps, upright banner poses, and scale!) into a tight 720x1280 screen rectangle.
      */
     function getLionScreenBox(lionId) {
       const entry = lions.get(lionId);
       if (!entry) return null;
-      const cfg = entry.instance.config;
-      if (!cfg.LionVisible) return null;
-      const s = Math.max(0.05, num(cfg.LionScale, 0.282));
-      const cx = num(cfg.LionX, 0);
-      const cy = num(cfg.LionY, 0);
-      const cz = num(cfg.LionZ, 0);
-      // Lion model sits roughly X in [-1.4, 1.4], Y in [0, 4.4], Z in [-2.0, 2.2] in local LionRoot units
-      const corners = [
-        [-1.4, 0, -1.8], [1.4, 0, -1.8], [-1.4, 4.5, -1.8], [1.4, 4.5, -1.8],
-        [-1.4, 0, 2.1], [1.4, 0, 2.1], [-1.4, 4.5, 2.1], [1.4, 4.5, 2.1],
-      ];
+      const cfg = entry.instance.config || {};
+      if (cfg.LionVisible === 0 || cfg.LionVisible === false) return null;
+
+      entry.instance.group.updateMatrixWorld(true);
+      const lionRoot = typeof entry.instance.group.getObjectByName === 'function'
+        ? entry.instance.group.getObjectByName('LionRoot')
+        : null;
+
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       const v = new THREE.Vector3();
-      const yaw = (num(cfg.LionYaw, 0) * Math.PI) / 180;
-      const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
-      for (const [lx, ly, lz] of corners) {
-        const rx = (lx * cosY + lz * sinY) * s + cx;
-        const ry = ly * s + cy;
-        const rz = (-lx * sinY + lz * cosY) * s + cz;
-        v.set(rx, ry, rz).project(camera);
-        const sx = (v.x * 0.5 + 0.5) * STAGE_W;
-        const sy = (0.5 - v.y * 0.5) * STAGE_H;
-        if (sx < minX) minX = sx;
-        if (sx > maxX) maxX = sx;
-        if (sy < minY) minY = sy;
-        if (sy > maxY) maxY = sy;
+
+      if (lionRoot) {
+        const st = entry.instance.getState?.();
+        const isUp = !!st?.isUp;
+        // Tight local hull of the Eteru V2 Lion inside LionRoot (expands cleanly when standing upright with couplet)
+        const xs = [-1.28, 1.28];
+        const ys = [0, isUp ? 6.15 : 4.35];
+        const zs = [-1.85, 2.02];
+        for (let xi = 0; xi < 2; xi++) {
+          for (let yi = 0; yi < 2; yi++) {
+            for (let zi = 0; zi < 2; zi++) {
+              v.set(xs[xi], ys[yi], zs[zi]).applyMatrix4(lionRoot.matrixWorld).project(camera);
+              const sx = (v.x * 0.5 + 0.5) * STAGE_W;
+              const sy = (0.5 - v.y * 0.5) * STAGE_H;
+              if (sx < minX) minX = sx;
+              if (sx > maxX) maxX = sx;
+              if (sy < minY) minY = sy;
+              if (sy > maxY) maxY = sy;
+            }
+          }
+        }
+      } else {
+        // Generic fallback for custom externally-imported `.fgs3d` actors
+        const lb = computeTightLocalBounds(THREE, entry.instance.group);
+        const xs = [lb.min.x, lb.max.x];
+        const ys = [lb.min.y, lb.max.y];
+        const zs = [lb.min.z, lb.max.z];
+        for (let xi = 0; xi < 2; xi++) {
+          for (let yi = 0; yi < 2; yi++) {
+            for (let zi = 0; zi < 2; zi++) {
+              v.set(xs[xi], ys[yi], zs[zi]).applyMatrix4(entry.instance.group.matrixWorld).project(camera);
+              const sx = (v.x * 0.5 + 0.5) * STAGE_W;
+              const sy = (0.5 - v.y * 0.5) * STAGE_H;
+              if (sx < minX) minX = sx;
+              if (sx > maxX) maxX = sx;
+              if (sy < minY) minY = sy;
+              if (sy > maxY) maxY = sy;
+            }
+          }
+        }
       }
+
+      if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return null;
+      const pad = 6;
+      const cx = (minX + maxX) * 0.5;
+      const cy = (minY + maxY) * 0.5;
+      const w = Math.max(54, maxX - minX + pad * 2);
+      const h = Math.max(54, maxY - minY + pad * 2);
       return {
-        x: (minX + maxX) * 0.5,
-        y: (minY + maxY) * 0.5,
-        w: Math.max(44, maxX - minX),
-        h: Math.max(44, maxY - minY),
-        minX, maxX, minY, maxY,
+        x: cx,
+        y: cy,
+        w,
+        h,
+        minX: cx - w * 0.5,
+        maxX: cx + w * 0.5,
+        minY: cy - h * 0.5,
+        maxY: cy + h * 0.5,
       };
     }
 
@@ -703,6 +1017,7 @@
       renderPass,
       rebuildAutoAnchors,
       getProjectedAnchors,
+      getTreeScreenBox,
       screenDeltaToTreeLocalDelta,
       screenDeltaToLionDelta,
       getLionScreenBox,
@@ -717,6 +1032,7 @@
     STAGE_W,
     STAGE_H,
     computeCameraParams,
+    computeTightLocalBounds,
     selectWellSpacedCandidates,
     computeAutoAnchorsFromPaths,
     computeAutoAnchorsFromGeometry,

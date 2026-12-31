@@ -18,10 +18,25 @@ document.querySelectorAll('[data-i]').forEach(el => {
 
 // --- Toast & Modal ---
 let toastTimer = 0;
+// Network, asset and update errors may contain internal paths or implementation names.
+function displayMessage(value, fallback = 'Không thể hoàn tất thao tác. Vui lòng thử lại.') {
+  const message = String(value || '');
+  if (/github|eteru|https?:\/\/|\.exe\b|\.js(on)?\b|\.fgspack|\.rs:\d|webgl|webview|websocket|zerodytrash|eulerstream|dpapi|sha-?256|ed25519|aes-256|api key|sessionid|cookie|node\.js|javascript|manifest|checksum|\.fgs3d|mô-đun|TypeError|ReferenceError|[A-Z]:\\/i.test(message)) return fallback;
+  return message;
+}
+
+function releaseNote(line) {
+  if (/5 Đào cổ thụ/i.test(line)) return 'Thêm 5 cây đào cổ thụ, 5 cây mai vàng và 8 màu Lân.';
+  if (/6 con.*WebGL/i.test(line)) return 'Tối đa 6 Lân cùng biểu diễn với 35 động tác và câu đối tùy chỉnh.';
+  if (/map điểm bám/i.test(line)) return 'Quà treo chuyển động theo cành cây. Bạn có thể thêm mẫu 3D riêng.';
+  if (/\{sender\}/.test(line)) return 'Đặt luật cho sự kiện LIVE để Lân múa và hiện lời chúc trên OBS.';
+  return displayMessage(line, '');
+}
+
 function toast(msg) {
   clearTimeout(toastTimer);
   const el = byId('toast');
-  el.textContent = msg || '';
+  el.textContent = displayMessage(msg);
   if (msg) toastTimer = setTimeout(() => { el.textContent = ''; }, 2400);
 }
 
@@ -103,8 +118,10 @@ const state = {
   version: '2.2.0',
   activeSeason: 'noel',
   season: null,
-  vaultSync: { phase: 'checking', activeSeason: null, assetVersion: '', percent: 0, downloaded: 0, total: 0, message: 'Đang kiểm tra cấu hình mùa từ GitHub…', source: 'github' },
-  update: { state: 'idle', currentVersion: '2.2.0', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
+  vaultReady: false,
+  license: { active: false, tier: 'pro', machineCode: '', keyMask: '', boundAt: '', apiConfigured: false, error: null },
+  vaultSync: { phase: 'checking', activeSeason: null, assetVersion: '', percent: 0, downloaded: 0, total: 0, message: 'Đang kiểm tra cấu hình mùa…', source: 'github' },
+  update: { state: 'idle', currentVersion: '2.3.0', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
   catalog: { trees: [], trees3d: [], actors3d: [], stickers: [], banners: [], balls: [], gifts: [] },
   catalogStatus: '',
   project: { name: 'Giáng sinh 2026', seasonId: 'noel', tree: 0, treeScale: 100, treeX: 0, treeY: 0, objects: [], fx: [], live: {} },
@@ -116,7 +133,8 @@ const state = {
   tiktok: { connected: false, connecting: false, username: '', roomId: '', viewerCount: 0, status: 'Chưa kết nối', error: null, hasApiKey: false, hasSession: false, ttTargetIdc: 'useast5', signUrl: 'https://api.eulerstream.com', connectorVersion: '2.6.0', recentUsernames: [], counts: {}, recent: [], dropped: 0, accepted: 0, ignored: 0, last: '' },
   // UI-only state
   page: 'decor',        // 'decor' | 'live' | 'obs'
-  liveTab: 'overview',  // 'overview' | 'config' | 'lions' | 'history'
+  liveTab: 'overview',  // 'overview' | 'config' | 'trees' | 'lions' | 'history'
+  configSubTab: 'hang', // 'hang' | 'display' | 'hearts'
   palette: 'trees',     // 'trees' | 'actors3d' | 'stickers' | 'banners' | 'balls' | 'gifts'
   treeSubTab: 'basic',  // 'basic' | '3d'
   tree3dFilter: 'all',  // 'all' | 'dao' | 'mai' | 'custom'
@@ -129,6 +147,7 @@ const state = {
   selected: 'tree',     // 'tree' | 'object:<id>' | null
   inspectorTab: 'props',// 'props' | 'fx'
   preview: false,
+  hideSubPreview: false,
   snap: true,
   hand: false,
   zoom: 1,
@@ -146,6 +165,69 @@ let draftTtApiKey = '';
 let draftTtSignUrl = null;
 let draftTtSessionId = '';
 let draftTtTargetIdc = null;
+let draftLicenseKey = '';
+let licenseBusy = false;
+let lastLicenseError = '';
+let lastGateMode = '';
+const ruleGiftSearch = Object.create(null);
+
+function showLicenseModal() {
+  const dlg = byId('license-modal');
+  if (!dlg) return;
+  renderLicenseModal();
+  if (!dlg.open) dlg.showModal();
+}
+
+function renderLicenseModal() {
+  const dlg = byId('license-modal');
+  if (!dlg) return;
+  const lic = state.license || {};
+  const boundText = lic.boundAt ? new Date(lic.boundAt).toLocaleString('vi-VN') : '—';
+  dlg.innerHTML = `
+    <div class="update-head">
+      <div class="update-head-icon">${icon('crown')}</div>
+      <div style="flex:1;min-width:0">
+        <h2 style="font-size:15px;margin:0">Bản quyền Festival Gift Studio</h2>
+        <div class="ws-muted">${lic.active ? 'Đã kích hoạt gói Pro · Gắn cố định theo phần cứng máy này' : 'Chưa kích hoạt bản quyền'}</div>
+      </div>
+      <span class="ws-badge ${lic.active ? 'ok' : 'warn'}">${lic.active ? 'PRO ĐÃ KÍCH HOẠT' : 'CHƯA KÍCH HOẠT'}</span>
+    </div>
+    <div class="rule-box">
+      <div class="rule-field">
+        <span>Mã máy của thiết bị này (HWID)</span>
+        <div class="lic-code-box">
+          <span>${esc(lic.machineCode || 'Đang đọc…')}</span>
+          <button type="button" id="lic-m-copy">${icon('copy')} Sao chép</button>
+        </div>
+      </div>
+      ${lic.active ? `
+        <div class="rule-grid-2">
+          <div class="rule-field"><span>Key đang dùng</span><b style="color:#fff;font-family:Consolas,monospace;font-size:12.5px">${esc(lic.keyMask || 'FGS-PRO-****')}</b></div>
+          <div class="rule-field"><span>Ngày kích hoạt</span><b style="color:#fff;font-size:12.5px">${esc(boundText)}</b></div>
+        </div>
+        <div class="ws-muted">Mỗi key chỉ kích hoạt cho 1 máy tính duy nhất. Bạn có thể cài lại hoặc kích hoạt lại bằng chính key này trên máy này không giới hạn.</div>
+      ` : ''}
+    </div>
+    <div class="update-actions">
+      ${lic.active ? `<button type="button" id="lic-m-deact" class="danger">${icon('lock')} Đổi key trên máy này</button>` : ''}
+      <button type="button" id="lic-m-close" class="primary">Đóng</button>
+    </div>`;
+  dlg.querySelector('#lic-m-close').onclick = () => dlg.close();
+  dlg.querySelector('#lic-m-copy').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(lic.machineCode || '');
+      toast('Đã sao chép Mã máy.');
+    } catch { toast('Không sao chép được Mã máy.'); }
+  };
+  const deact = dlg.querySelector('#lic-m-deact');
+  if (deact) {
+    deact.onclick = async () => {
+      dlg.close();
+      lastLicenseError = '';
+      await runCmd('deactivateLicenseLocal');
+    };
+  }
+}
 
 function showUpdateModal() {
   const dlg = byId('update-modal');
@@ -160,8 +242,9 @@ function renderUpdateModal() {
   const u = state.update || {};
   const busy = u.state === 'checking' || u.state === 'downloading' || u.state === 'verifying' || u.state === 'readyToRestart';
   const hasNew = u.state === 'available' || u.state === 'downloading' || u.state === 'verifying' || u.state === 'readyToRestart';
-  const changelogHtml = Array.isArray(u.changelog) && u.changelog.length
-    ? `<ul class="update-changelog">${u.changelog.map(line => `<li>${esc(line)}</li>`).join('')}</ul>`
+  const notes = Array.isArray(u.changelog) ? u.changelog.map(releaseNote).filter(Boolean) : [];
+  const changelogHtml = notes.length
+    ? `<ul class="update-changelog">${notes.map(line => `<li>${esc(line)}</li>`).join('')}</ul>`
     : '';
   const progressHtml = (u.state === 'downloading' || u.state === 'verifying')
     ? `<div class="progress-bar"><div class="progress-fill" style="width:${clamp(num(u.percent, 0), 0, 100)}%"></div></div>`
@@ -174,7 +257,7 @@ function renderUpdateModal() {
     <div class="update-head">
       <div class="update-head-icon">${icon('download')}</div>
       <div style="flex:1;min-width:0">
-        <h2 style="font-size:15px;margin:0">Cập nhật tự động · GitHub</h2>
+        <h2 style="font-size:15px;margin:0">Cập nhật tự động</h2>
         <div class="ws-muted">${subtitle}</div>
       </div>
       <span class="ws-badge ${u.state === 'available' ? 'ok' : ''}">${esc(
@@ -187,7 +270,7 @@ function renderUpdateModal() {
         u.state === 'error' ? 'Lỗi' : 'Sẵn sàng'
       )}</span>
     </div>
-    <p style="font-size:12px">${esc(u.message || 'Kiểm tra bản phát hành mới được ký số Ed25519 trên GitHub Releases.')}</p>
+    <p style="font-size:12px">${esc(displayMessage(u.message, 'Không thể cập nhật. Hãy kiểm tra kết nối và thử lại.') || 'Kiểm tra phiên bản mới.')}</p>
     ${progressHtml}
     ${changelogHtml}
     <div class="update-actions">
@@ -211,30 +294,11 @@ function isTetSeason() {
 function applySeasonTheme() {
   const season = state.activeSeason || state.project?.seasonId || 'noel';
   const isTet = season === 'tet';
-  const effectivePalette = state.tetPalette;
   document.body.dataset.season = season;
-  const wrap = byId('tet-palette-wrap');
-  const sel = byId('tet-palette');
-  if (isTet) {
-    document.body.dataset.palette = effectivePalette;
-    if (wrap) wrap.hidden = false;
-    if (sel) {
-      const opt1 = sel.querySelector('option[value="1"]');
-      const opt2 = sel.querySelector('option[value="2"]');
-      if (opt1) opt1.textContent = 'Ngọc Bích';
-      if (opt2) opt2.textContent = 'Hoàng Kim';
-      if (sel.value !== effectivePalette) sel.value = effectivePalette;
-    }
-    document.title = 'Festival Gift Studio · Tết';
-  } else {
-    delete document.body.dataset.palette;
-    if (wrap) wrap.hidden = true;
-    document.title = 'Festival Gift Studio';
-  }
-  const sig = `${season}:${isTet ? effectivePalette : '0'}`;
-  if (sig !== lastWinThemeSig) {
-    lastWinThemeSig = sig;
-    fire('winTheme', { season, palette: isTet ? effectivePalette : '0' });
+  document.title = isTet ? 'Festival Gift Studio · Tết' : 'Festival Gift Studio';
+  if (season !== lastWinThemeSig) {
+    lastWinThemeSig = season;
+    fire('winTheme', { season, palette: '0' });
   }
 }
 
@@ -396,11 +460,11 @@ function ensureStage3dRuntime() {
   if (!stage3dRuntimePromise) {
     stage3dRuntimePromise = loadExternalScript('3d/three.min.js')
       .then(() => {
-        if (!window.THREE) throw new Error('Thiếu thư viện WebGL Three.js r187');
+        if (!window.THREE) throw new Error('Không thể mở sân khấu 3D');
         return loadExternalScript('3d/stage.js');
       })
       .then(() => {
-        if (!window.FGS3DStage) throw new Error('Thiếu bộ máy sân khấu 3D');
+        if (!window.FGS3DStage) throw new Error('Không thể mở sân khấu 3D');
       })
       .catch(err => {
         stage3dRuntimePromise = null;
@@ -420,7 +484,7 @@ function ensure3dModule(modId) {
       .then(() => loadExternalScript(url))
       .then(() => {
         const mod = window.__FGS_3D_V2__?.modules?.[modId];
-        if (!mod) throw new Error('Không nạp được mô-đun 3D: ' + modId);
+        if (!mod) throw new Error('Không thể mở mẫu 3D');
         return mod;
       })
       .catch(err => {
@@ -485,7 +549,7 @@ function syncStudio3dStage(now = Date.now()) {
     ensureStage3dRuntime()
       .then(() => Promise.all([...needed].map(m => ensure3dModule(m))))
       .then(() => { renderSceneFrame(performance.now()); renderHangPoints(); renderProperties(); })
-      .catch(err => toast(err?.message || 'Lỗi nạp 3D WebGL'));
+      .catch(err => toast(err?.message || 'Không thể mở sân khấu 3D'));
     return false;
   }
 
@@ -495,7 +559,7 @@ function syncStudio3dStage(now = Date.now()) {
       missing = true;
       ensure3dModule(m)
         .then(() => { renderSceneFrame(performance.now()); renderHangPoints(); renderProperties(); })
-        .catch(err => toast(err?.message || 'Không tải được mô-đun 3D'));
+        .catch(err => toast(err?.message || 'Không tải được mẫu 3D'));
     }
   }
 
@@ -523,6 +587,7 @@ function syncStudio3dStage(now = Date.now()) {
         untilAt: num(live.heartStormUntil, 0),
         seq: num(live.heartStormSeq, 0),
       },
+      sceneFx: live.scene3dRuntime || {},
       hidden: false,
     });
   } else {
@@ -585,6 +650,14 @@ function treeTransform() {
   };
 }
 
+function activeTreeBox() {
+  if (isTree3d() && studioStage3d) {
+    const b = studioStage3d.getTreeScreenBox?.();
+    if (b) return b;
+  }
+  return treeTransform();
+}
+
 function toWorld(tf, u, v) {
   const lx = (u - 0.5) * tf.w;
   const ly = (v - 0.5) * tf.h;
@@ -630,30 +703,52 @@ function hanging(rest, result, time, reference, swing = true, hookOverride = nul
   const speed = clamp(num(rest.speed, 100), 0, 300) / 100;
   const intensity = clamp(num(rest.intensity, 100), 0, 200) / 100;
   const age = Math.max(0, time - born) / 1000;
-  const phase = age * speed * 1.75 + id * 1.7;
-  let angle = 0;
+  const phase = age * speed * 1.65 + id * 1.73;
+  const kickAge = Math.max(0, time - updated) / 1000;
+  let cordAngle = 0, ornamentLag = 0, cordVel = 0, springY = 0;
   if (swing) {
-    const sway = Math.sin(phase) * 0.30 * intensity;
-    const breeze = Math.sin(phase * 0.43 + id * 0.9) * 0.05 * intensity;
-    const kickAge = Math.max(0, time - updated) / 1000;
-    const impulse = updated > 0 && kickAge < 3.5
-      ? Math.exp(-kickAge * 1.35) * Math.sin(kickAge * 5.2) * 0.24 * intensity
-      : 0;
-    angle = clamp(sway + breeze + impulse, -0.62, 0.62);
+    const sway = Math.sin(phase) * 0.22 * intensity;
+    const breeze = Math.sin(phase * 0.47 + id * 0.91) * 0.075 * intensity
+      + Math.sin(phase * 1.63 + id * 2.1) * 0.025 * intensity;
+    let impulse = 0, impVel = 0, impLag = 0;
+    if (updated > 0 && kickAge < 4.0) {
+      const d = Math.exp(-kickAge * 1.15);
+      impulse = d * Math.sin(kickAge * 5.8) * 0.30 * intensity;
+      impVel = d * Math.cos(kickAge * 5.8) * 0.34 * intensity;
+      impLag = d * Math.sin(kickAge * 5.8 - 0.6) * 0.14 * intensity;
+      if (kickAge < 1.2) springY = Math.exp(-kickAge * 3.8) * Math.sin(kickAge * 11.5) * size * 0.11;
+    }
+    cordAngle = clamp(sway + breeze + impulse, -0.62, 0.62);
+    ornamentLag = clamp((Math.sin(phase - 0.55) - Math.sin(phase)) * 0.13 * intensity + impLag, -0.24, 0.24);
+    cordVel = Math.cos(phase) * 0.22 * intensity + impVel;
   }
-  const rotation = base + angle;
+  const cordRot = base + cordAngle;
+  const ornRot = cordRot + ornamentLag;
+  const effLen = Math.max(size * 0.36, length + springY);
   const hookX = hookOverride ? hookOverride.x : num(rest.x, 360) + Math.sin(base) * length;
   const hookY = hookOverride ? hookOverride.y : num(rest.y, 680) - Math.cos(base) * length;
-  const x = hookX - Math.sin(rotation) * length;
-  const y = hookY + Math.cos(rotation) * length;
+  const x = hookX - Math.sin(cordRot) * effLen;
+  const y = hookY + Math.cos(cordRot) * effLen;
+  const endX = x + Math.sin(ornRot) * size * 0.42;
+  const endY = y - Math.cos(ornRot) * size * 0.42;
+  const dx = endX - hookX, dy = endY - hookY;
+  const dist = Math.max(1, Math.hypot(dx, dy));
+  const nx = -dy / dist, ny = dx / dist;
+  const flex = clamp(-cordVel * dist * 0.34, -26, 26);
+  const sag = Math.sin(cordAngle) * dist * 0.10;
+  const sparkle = born > 0 && age >= 0.35 && age < 1.15 ? Math.sin(((age - 0.35) / 0.8) * Math.PI) : 0;
   Object.assign(result, {
-    x, y, rot: rotation * 180 / Math.PI,
+    x, y, rot: ornRot * 180 / Math.PI,
     _hanger: {
       x: hookX, y: hookY,
-      endX: x + Math.sin(rotation) * size * 0.42,
-      endY: y - Math.cos(rotation) * size * 0.42,
-      width: Math.max(2.2, size * 0.036),
-      radius: Math.max(3.2, size * 0.048),
+      cp1x: hookX + dx * 0.34 + nx * (flex * 0.85 + sag),
+      cp1y: hookY + dy * 0.34 + ny * (flex * 0.85 + sag),
+      cp2x: hookX + dx * 0.72 + nx * (flex * 0.42) + Math.sin(ornRot) * dist * 0.10,
+      cp2y: hookY + dy * 0.72 + ny * (flex * 0.42) - Math.cos(ornRot) * dist * 0.10,
+      endX, endY,
+      width: clamp(size * 0.028, 1.6, 4.2),
+      radius: clamp(size * 0.044, 2.8, 6.0),
+      sparkle,
     },
   });
   return result;
@@ -673,19 +768,20 @@ function liveVisual(o, time, fallback3dIdx = 0) {
   const attached = o.treeAttached !== false && ((o.treeAnchor && typeof o.treeAnchor === 'object') || isTree3d());
   if (!drop && attached && (state.project.treeHidden === true || o.attachmentUnavailable === true)) return null;
   const inherited = !drop && attached ? clamp(num(state.project.treeOpacity, 100), 0, 100) / 100 : 1;
-  const global = clamp(num(cfg.globalScale, 100), 40, 200) / 100;
-  const maxSize = clamp(num(cfg.maxGiftSize, 150), 60, 300);
+  const global = clamp(num(cfg.globalScale, 100), 20, 300) / 100;
+  const maxSize = clamp(num(cfg.maxGiftSize, 260), 40, 500);
   const decayScale = cfg.decay === true && expiry > 0 ? 0.48 + 0.52 * clamp(left, 0, 1) : 1;
   const targetSize = num(o.size, 94) * decayScale;
   let grownSize = targetSize;
-  if (o.liveGrowAt > 0 && time >= o.liveGrowAt && time - o.liveGrowAt < 520) {
-    const p = clamp((time - o.liveGrowAt) / 520, 0, 1);
+  if (o.liveGrowAt > 0 && time >= o.liveGrowAt && time - o.liveGrowAt < 560) {
+    const p = clamp((time - o.liveGrowAt) / 560, 0, 1);
     const ease = 1 - Math.pow(1 - p, 3);
-    const pop = 1 + Math.sin(p * Math.PI) * 0.14;
+    const pop = 1 + Math.sin(p * Math.PI) * 0.18;
     const from = num(o.liveGrowFrom, num(o.size, 94)) * decayScale;
     grownSize = (from + (targetSize - from) * ease) * pop;
   }
-  const result = { ...o, size: Math.min(grownSize * global, maxSize) };
+  const effSize = o.manualSize === true ? clamp(grownSize, 16, 600) : Math.min(grownSize * global, maxSize);
+  const result = { ...o, size: effSize };
   result.opacity = num(o.opacity, 100) * inherited;
   if (cfg.decay === true && expiry > 0 && !drop) result.opacity *= clamp(left * 15, 0, 1);
   if (drop) {
@@ -699,7 +795,9 @@ function liveVisual(o, time, fallback3dIdx = 0) {
     const bounce = age < 0.35 ? Math.sin(Math.PI * age / 0.35) * size * 0.20 : age < 0.55 ? Math.sin(Math.PI * (age - 0.35) / 0.20) * size * 0.06 : 0;
     Object.assign(result, { size, x: floorX, y: Math.max(1201, floorY - bounce), rot: num(o.dropRotation, num(o.rot, 0)) });
   } else if (o.treeAttached !== false && (o.anim == null || o.anim === 10)) {
-    const spinBoost = activeHeartEffects(time).includes('festive_spin');
+    const sfx = cfg.scene3dRuntime || {};
+    const windBoost = num(sfx.windUntil, 0) > time ? 55 : 0;
+    const spinBoost = activeHeartEffects(time).includes('festive_spin') || num(sfx.spinUntil, 0) > time;
     let hookOverride = null;
     if (isTree3d() && projectedAnchors3d.length > 0) {
       const slot = Number.isInteger(o.hangIndex) ? o.hangIndex % projectedAnchors3d.length : fallback3dIdx % projectedAnchors3d.length;
@@ -708,19 +806,38 @@ function liveVisual(o, time, fallback3dIdx = 0) {
     const rest = {
       ...o,
       cord: num(cfg.cord, 65),
-      speed: num(cfg.swingSpeed, 100) + (spinBoost ? 45 : 0),
-      intensity: num(cfg.swingIntensity, 100) + (spinBoost ? 40 : 0),
+      speed: num(cfg.swingSpeed, 100) + (spinBoost ? 45 : 0) + windBoost,
+      intensity: num(cfg.swingIntensity, 100) + (spinBoost ? 40 : 0) + windBoost,
       rot: hookOverride ? 0 : num(o.rot, 0),
     };
-    hanging(rest, result, time, Math.min(num(o.size, 94) * global, maxSize), cfg.swing !== false, hookOverride);
+    const refSize = o.manualSize === true ? clamp(num(o.size, 94), 16, 600) : Math.min(num(o.size, 94) * global, maxSize);
+    hanging(rest, result, time, refSize, cfg.swing !== false, hookOverride);
     const born = num(o.born, 0);
-    if (o.liveFlyIn === true && born > 0 && time >= born && time - born < 550) {
-      const p = clamp((time - born) / 550, 0, 1);
-      const ease = 1 - Math.pow(1 - p, 3);
-      result.x = 360 + (result.x - 360) * ease + Math.sin(p * Math.PI * 2) * 38 * (1 - p);
-      result.y = 1340 + (result.y - 1340) * ease;
-      result.size *= 0.72 + 0.28 * ease;
-      if (p < 0.75) delete result._hanger;
+    if (o.liveFlyIn === true && born > 0 && time >= born && time - born < 720) {
+      const p = clamp((time - born) / 720, 0, 1);
+      const u = 1 - p;
+      const c1 = 1.70158, c3 = c1 + 1;
+      const overshoot = 1 + c3 * Math.pow(p - 1, 3) + c1 * Math.pow(p - 1, 2);
+      const tx = result.x, ty = result.y;
+      const sx = 360 + ((num(o.id, 1) % 2 ? 1 : -1) * 110), sy = 1330;
+      const ctrlX = (sx + tx) * 0.5 + (tx >= 360 ? -85 : 85);
+      const ctrlY = Math.min(ty - 70, 740);
+      result.x = u * u * sx + 2 * u * p * ctrlX + p * p * tx;
+      result.y = u * u * sy + 2 * u * p * ctrlY + p * p * ty;
+      result.rot += (1 - p) * (1 - p) * (tx >= 360 ? -24 : 24);
+      result.size *= clamp(0.28 + 0.72 * overshoot, 0.25, 1.16);
+      if (p < 0.42) {
+        delete result._hanger;
+      } else if (result._hanger) {
+        const cp = clamp((p - 0.42) / 0.58, 0, 1);
+        const hk = result._hanger;
+        hk.endX = hk.x + (result.x - hk.x) * cp;
+        hk.endY = hk.y + (result.y - result.size * 0.42 - hk.y) * cp;
+        hk.cp1x = hk.x + (hk.endX - hk.x) * 0.35;
+        hk.cp1y = hk.y + (hk.endY - hk.y) * 0.42;
+        hk.cp2x = hk.x + (hk.endX - hk.x) * 0.72;
+        hk.cp2y = hk.y + (hk.endY - hk.y) * 0.76;
+      }
     }
   }
   return result;
@@ -753,6 +870,12 @@ function applySnapshot(snap) {
   if (snap.notice) toast(snap.notice);
   if (snap.version) state.version = snap.version;
   if (typeof snap.ready === 'boolean') state.ready = snap.ready;
+  if (typeof snap.vaultReady === 'boolean') state.vaultReady = snap.vaultReady;
+  if (snap.license) {
+    state.license = snap.license;
+    if (snap.license.active) lastLicenseError = '';
+    if (byId('license-modal')?.open) renderLicenseModal();
+  }
   if (snap.activeSeason) state.activeSeason = snap.activeSeason;
   if (snap.season) state.season = snap.season;
   if (snap.vaultSync) state.vaultSync = snap.vaultSync;
@@ -764,8 +887,11 @@ function applySnapshot(snap) {
       showUpdateModal();
     }
   }
-  if (snap.catalog) state.catalog = snap.catalog;
-  if (typeof snap.catalogStatus === 'string') state.catalogStatus = snap.catalogStatus;
+  if (snap.catalog) {
+    state.catalog = snap.catalog;
+    if (giftPickerRefreshHook) giftPickerRefreshHook();
+  }
+  if (typeof snap.catalogStatus === 'string') state.catalogStatus = displayMessage(snap.catalogStatus, 'Chưa đồng bộ được danh sách quà.');
   if (typeof snap.outputBase === 'string') state.outputBase = snap.outputBase;
   if (typeof snap.undo === 'boolean') state.undo = snap.undo;
   if (typeof snap.redo === 'boolean') state.redo = snap.redo;
@@ -856,7 +982,7 @@ function updateVaultGate() {
   const insp = byId('inspector');
 
   if (!ready) {
-    disposeTree3d();
+    disposeStudio3dStage();
     main.classList.add('mode-locked');
     main.classList.remove('mode-subpage');
     nav.hidden = lib.hidden = ws.hidden = stage.hidden = insp.hidden = true;
@@ -870,13 +996,119 @@ function updateVaultGate() {
   stage.hidden = false;
   const isDecor = state.page === 'decor';
   main.classList.toggle('mode-subpage', !isDecor);
+  main.classList.toggle('hide-preview', !isDecor && state.hideSubPreview);
   lib.hidden = !isDecor;
   insp.hidden = !isDecor;
   ws.hidden = isDecor;
 }
 
 function renderVaultGate() {
+  const gate = byId('vault-gate');
+  const lic = state.license || {};
   const v = state.vaultSync || {};
+
+  // 1. Hardware-bound License Gate (blocks Studio + AssetVault + OBS until valid key activated)
+  if (!lic.active) {
+    const errText = lastLicenseError || lic.error || '';
+    const vaultHint = state.vaultReady
+      ? 'Kho tài nguyên đã sẵn sàng — chỉ cần nhập Key để mở khóa ngay.'
+      : (v.phase === 'downloading'
+        ? `Đang tải sẵn tài nguyên nền (${clamp(num(v.percent, 0), 0, 100)}%)…`
+        : 'Tài nguyên sẽ tự động mở khóa ngay sau khi kích hoạt.');
+
+    // Avoid destroying the input element while the user is typing if we're already on the license screen
+    if (lastGateMode === 'license' && gate.querySelector('#lic-key-input')) {
+      const mEl = gate.querySelector('#lic-mcode-val');
+      if (mEl) mEl.textContent = lic.machineCode || 'Đang đọc…';
+      const errEl = gate.querySelector('#lic-err-box');
+      if (errEl) {
+        errEl.textContent = errText;
+        errEl.hidden = !errText;
+      }
+      const hintEl = gate.querySelector('#lic-vault-hint');
+      if (hintEl) hintEl.textContent = vaultHint;
+      const btn = gate.querySelector('#lic-activate-btn');
+      if (btn) {
+        btn.disabled = licenseBusy;
+        btn.innerHTML = licenseBusy ? `${icon('refresh-cw')} Đang xác thực với máy chủ…` : `${icon('crown')} Kích hoạt bản quyền Pro`;
+      }
+      return;
+    }
+
+    lastGateMode = 'license';
+    gate.innerHTML = `
+      <div class="ws-card gate-box">
+        <div class="ws-head">
+          <h2>${icon('crown')} Festival Gift Studio · Kích hoạt bản quyền Pro</h2>
+          <span class="ws-badge warn">Chưa kích hoạt</span>
+        </div>
+        <p class="ws-muted" style="font-size:12.5px;color:var(--text-2)">
+          Nhập mã Key bản quyền của bạn để kích hoạt. Hệ thống sẽ tự động gắn key với phần cứng máy tính này (mỗi key chỉ dùng cho 1 máy, có thể kích hoạt lại nhiều lần trên chính máy này).
+        </p>
+        <div class="rule-field">
+          <span>Mã máy của bạn (tự động nhận diện)</span>
+          <div class="lic-code-box">
+            <span id="lic-mcode-val">${esc(lic.machineCode || 'Đang đọc…')}</span>
+            <button type="button" id="lic-copy-btn">${icon('copy')} Sao chép</button>
+          </div>
+        </div>
+        <div class="rule-field">
+          <span>Nhập Key bản quyền</span>
+          <input id="lic-key-input" class="lic-key-input" type="text" placeholder="FGS-PRO-XXXX-XXXX-XXXX-XXXX" value="${esc(draftLicenseKey)}" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="lic-err-box" class="ws-error" ${errText ? '' : 'hidden'}>${esc(errText)}</div>
+        <div class="ws-row-wrap" style="justify-content:space-between">
+          <button type="button" id="lic-activate-btn" class="primary" style="flex:1;height:38px" ${licenseBusy ? 'disabled' : ''}>
+            ${licenseBusy ? `${icon('refresh-cw')} Đang xác thực với máy chủ…` : `${icon('crown')} Kích hoạt bản quyền Pro`}
+          </button>
+        </div>
+        <div id="lic-vault-hint" class="ws-muted">${esc(vaultHint)}</div>
+      </div>`;
+
+    const inp = gate.querySelector('#lic-key-input');
+    const actBtn = gate.querySelector('#lic-activate-btn');
+    const copyBtn = gate.querySelector('#lic-copy-btn');
+    const doActivate = async () => {
+      if (licenseBusy) return;
+      const key = (inp.value || '').trim();
+      draftLicenseKey = key;
+      if (!key) {
+        lastLicenseError = 'Vui lòng nhập mã Key bản quyền.';
+        renderVaultGate();
+        inp.focus();
+        return;
+      }
+      licenseBusy = true;
+      lastLicenseError = '';
+      renderVaultGate();
+      try {
+        const res = await call('activateLicense', { key });
+        licenseBusy = false;
+        draftLicenseKey = '';
+        lastGateMode = '';
+        applySnapshot(res);
+      } catch (err) {
+        licenseBusy = false;
+        lastLicenseError = err?.message || String(err);
+        renderVaultGate();
+        inp.focus();
+      }
+    };
+    inp.oninput = e => { draftLicenseKey = e.target.value; };
+    inp.onkeydown = e => { if (e.key === 'Enter') doActivate(); };
+    actBtn.onclick = doActivate;
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(state.license?.machineCode || '');
+        toast('Đã sao chép Mã máy.');
+      } catch { toast('Không sao chép được Mã máy.'); }
+    };
+    requestAnimationFrame(() => inp.focus());
+    return;
+  }
+
+  // 2. License is active — show encrypted AssetVault sync progress until ready
+  lastGateMode = 'vault';
   const isError = v.phase === 'error';
   const isMaint = v.phase === 'maintenance';
   const pct = clamp(num(v.percent, 0), 0, 100);
@@ -884,18 +1116,18 @@ function renderVaultGate() {
   const progressHtml = !isError && !isMaint
     ? `<div class="progress-bar"><div class="progress-fill" style="width:${v.phase === 'checking' ? 18 : pct}%"></div></div>`
     : '';
-  byId('vault-gate').innerHTML = `
+  gate.innerHTML = `
     <div class="ws-card gate-box">
       <div class="ws-head">
-        <h2>${icon(isError || isMaint ? 'shield-alert' : 'download')} Festival Gift Studio · Kho Tài Nguyên Mã Hóa</h2>
+        <h2>${icon(isError || isMaint ? 'shield-alert' : 'download')} Festival Gift Studio · Thư viện trang trí</h2>
         <span class="ws-badge ${isError ? 'warn' : ''}">${esc(badgeText)}</span>
       </div>
-      <p class="ws-muted" style="font-size:12.5px;color:#eae7ff">${esc(v.message || 'Đang đồng bộ tài nguyên chủ đề từ GitHub…')}</p>
+      <p class="ws-muted" style="font-size:12.5px;color:var(--text)">${esc(displayMessage(v.message, 'Không thể tải tài nguyên. Vui lòng thử kết nối lại.') || 'Đang đồng bộ tài nguyên chủ đề…')}</p>
       ${progressHtml}
-      <div class="ws-muted">Tất cả mẫu cây 2D/3D đều được mã hóa AES-256-GCM và giải mã trực tiếp trong RAM để chống đánh cắp tài nguyên. Ứng dụng chỉ tải đúng 1 chủ đề đang bật trên hệ thống.</div>
+      <div class="ws-muted">Bản quyền Pro đã kích hoạt (${esc(lic.keyMask || 'PRO')}) · Đang nạp tài nguyên chủ đề…</div>
       ${(isError || isMaint) ? `<div class="ws-row-wrap"><button id="vault-retry" class="primary">${icon('refresh-cw')} Thử kết nối lại</button></div>` : ''}
     </div>`;
-  const retry = byId('vault-gate').querySelector('#vault-retry');
+  const retry = gate.querySelector('#vault-retry');
   if (retry) retry.onclick = () => runCmd('vaultRefresh');
 }
 
@@ -905,9 +1137,24 @@ function renderHeaderStatus() {
   const spec = activeSeasonSpec();
   byId('project').querySelector('b').textContent = state.project.name || (isTetSeason() ? 'Tết 2026' : 'Giáng sinh 2026');
 
+  const proBadge = byId('pro-badge');
+  if (proBadge) {
+    const active = state.license?.active === true;
+    proBadge.classList.toggle('is-pro', active);
+    const sp = proBadge.querySelector('span');
+    if (sp) sp.textContent = active ? 'PRO' : 'CHƯA KÍCH HOẠT';
+    proBadge.title = active
+      ? `Bản quyền Pro · ${state.license?.keyMask || ''} · Bấm để xem chi tiết`
+      : 'Chưa kích hoạt bản quyền · Bấm để xem Mã máy';
+  }
+
   const seasonLabel = byId('season-pill-label');
   if (seasonLabel) {
-    seasonLabel.textContent = state.ready ? (spec.labels?.displayName || 'Noel') : 'Đang đồng bộ…';
+    seasonLabel.textContent = !state.license?.active
+      ? 'Chờ kích hoạt'
+      : state.ready
+        ? (spec.labels?.displayName || 'Noel')
+        : 'Đang đồng bộ…';
   }
 
   const updDot = byId('update-dot');
@@ -1052,7 +1299,7 @@ function renderLibrary() {
   grid.replaceChildren();
   if (!rows.length) {
     grid.innerHTML = `<span style="grid-column:1/-1;text-align:center;padding:18px 0;color:#bcb8d5">${
-      isTrees3d || isActors3d ? 'Chưa có mẫu 3D phù hợp. Bấm “Import 3D” để nạp tệp .fgs3d hoặc .vfx.json.' : 'Không có tài nguyên phù hợp'
+      isTrees3d || isActors3d ? 'Chưa có mẫu 3D phù hợp. Chọn “Thêm 3D” để mở mẫu từ máy.' : 'Không có tài nguyên phù hợp'
     }</span>`;
     return;
   }
@@ -1082,7 +1329,7 @@ function renderLibrary() {
     const badge3dHtml = (row.is3d || row.isActor3d) ? '<span class="badge-3d">3D</span>' : '';
     const userBadge = row.item.userImported ? '<span class="badge-user">Tự thêm</span>' : '';
     const delUserHtml = row.item.userImported
-      ? `<span class="user-del-btn" title="Xóa mô-đun 3D đã import" data-del-u3d="${esc(row.item.id)}">${icon('trash-2')}</span>`
+      ? `<span class="user-del-btn" title="Xóa mẫu 3D đã thêm" data-del-u3d="${esc(row.item.id)}">${icon('trash-2')}</span>`
       : '';
     card.innerHTML =
       delUserHtml +
@@ -1223,27 +1470,45 @@ function syncHandles(el, show) {
 }
 
 function drawCord(hook, opacity) {
+  const trace = () => {
+    cordCtx.beginPath();
+    cordCtx.moveTo(hook.x, hook.y);
+    if (typeof hook.cp1x === 'number') {
+      cordCtx.bezierCurveTo(hook.cp1x, hook.cp1y, hook.cp2x, hook.cp2y, hook.endX, hook.endY);
+    } else {
+      cordCtx.lineTo(hook.endX, hook.endY);
+    }
+  };
   cordCtx.save();
   cordCtx.globalAlpha = clamp(opacity, 0, 1);
   cordCtx.lineCap = 'round';
-  cordCtx.strokeStyle = 'rgba(24,14,6,.72)';
-  cordCtx.lineWidth = hook.width + 2.4;
-  cordCtx.beginPath(); cordCtx.moveTo(hook.x, hook.y); cordCtx.lineTo(hook.endX, hook.endY); cordCtx.stroke();
-  cordCtx.strokeStyle = '#e4b254';
+  cordCtx.strokeStyle = 'rgba(10,10,16,.58)';
+  cordCtx.lineWidth = hook.width + 2.2;
+  trace();
+  cordCtx.stroke();
+  cordCtx.strokeStyle = '#f0bf5c';
   cordCtx.lineWidth = hook.width;
-  cordCtx.beginPath(); cordCtx.moveTo(hook.x, hook.y); cordCtx.lineTo(hook.endX, hook.endY); cordCtx.stroke();
-  cordCtx.strokeStyle = '#fff5ca';
-  cordCtx.lineWidth = Math.max(0.8, hook.width * 0.42);
-  cordCtx.beginPath(); cordCtx.moveTo(hook.x, hook.y); cordCtx.lineTo(hook.endX, hook.endY); cordCtx.stroke();
-  cordCtx.fillStyle = 'rgba(24,14,6,.72)';
-  cordCtx.beginPath(); cordCtx.arc(hook.x, hook.y, hook.radius + 1.2, 0, Math.PI * 2); cordCtx.fill();
-  cordCtx.fillStyle = '#e4b254';
+  trace();
+  cordCtx.stroke();
+  cordCtx.strokeStyle = '#fff4cc';
+  cordCtx.lineWidth = Math.max(0.7, hook.width * 0.38);
+  trace();
+  cordCtx.stroke();
+  cordCtx.fillStyle = 'rgba(10,10,16,.62)';
+  cordCtx.beginPath(); cordCtx.arc(hook.x, hook.y, hook.radius + 1.1, 0, Math.PI * 2); cordCtx.fill();
+  cordCtx.fillStyle = '#f0bf5c';
   cordCtx.beginPath(); cordCtx.arc(hook.x, hook.y, hook.radius, 0, Math.PI * 2); cordCtx.fill();
-  cordCtx.fillStyle = '#fff5ca';
-  cordCtx.beginPath(); cordCtx.arc(hook.x - hook.radius * 0.22, hook.y - hook.radius * 0.22, Math.max(0.8, hook.radius * 0.42), 0, Math.PI * 2); cordCtx.fill();
-  cordCtx.strokeStyle = '#e4b254';
-  cordCtx.lineWidth = 1.5;
-  cordCtx.beginPath(); cordCtx.arc(hook.endX, hook.endY, Math.max(1.5, hook.radius * 0.72), 0, Math.PI * 2); cordCtx.stroke();
+  cordCtx.fillStyle = '#fff6d4';
+  cordCtx.beginPath(); cordCtx.arc(hook.x - hook.radius * 0.22, hook.y - hook.radius * 0.22, Math.max(0.7, hook.radius * 0.4), 0, Math.PI * 2); cordCtx.fill();
+  cordCtx.strokeStyle = '#f6d079';
+  cordCtx.lineWidth = 1.4;
+  cordCtx.beginPath(); cordCtx.arc(hook.endX, hook.endY, Math.max(1.8, hook.radius * 0.72), 0, Math.PI * 2); cordCtx.stroke();
+  if (hook.sparkle > 0.03) {
+    cordCtx.globalAlpha = clamp(opacity, 0, 1) * hook.sparkle * 0.85;
+    cordCtx.strokeStyle = '#fff3c4';
+    cordCtx.lineWidth = 1.6;
+    cordCtx.beginPath(); cordCtx.arc(hook.x, hook.y, hook.radius * (1.4 + hook.sparkle * 2.4), 0, Math.PI * 2); cordCtx.stroke();
+  }
   cordCtx.restore();
 }
 
@@ -1267,7 +1532,7 @@ function renderSceneFrame(ms) {
   if (needsStudio3dStage()) {
     syncStudio3dStage(now);
     if (studioStage3d && studioStage3d.hasActiveContent()) {
-      studioStage3d.step(ms);
+      studioStage3d.step(ms, now);
       projectedAnchors3d = isTree3d() ? studioStage3d.getProjectedAnchors(num(state.project.live?.max, 50)) : [];
       // Update live Lion cue & progress bar in Inspector without re-rendering whole DOM
       const selObj = selectedObject();
@@ -1335,7 +1600,7 @@ function renderSceneFrame(ms) {
       // Mount transparent interactive hit/selection overlays for Tree 3D & each Lion 3D in this batch
       for (const bEntry of batchEntries) {
         if (bEntry.key === 'tree') {
-          const tf = treeTransform();
+          const tf = activeTreeBox();
           if (!tf) continue;
           aliveKeys.add('tree');
           const el = ensureLayerEl('tree', false);
@@ -1375,7 +1640,7 @@ function renderSceneFrame(ms) {
           el.style.width = (box.w / 720 * 100) + '%';
           el.style.height = (box.h / 1280 * 100) + '%';
           el.style.transform = 'translate(-50%,-50%)';
-          syncHandles(el, false);
+          syncHandles(el, selected && !locked);
           orderedEls.push(el);
         }
       }
@@ -1560,16 +1825,19 @@ function drawParticles(ms) {
   const now = Date.now();
   const tetMode = isTetSeason();
   const msFx = activeHeartEffects(now);
+  const sfx = p.live?.scene3dRuntime || {};
+  const sfxPetal = num(sfx.petalUntil, 0) > now;
+  const sfxStar = num(sfx.starUntil, 0) > now;
   const msActive = msFx.length > 0;
   const msElapsed = msActive ? Math.max(0, (now - num(p.live?.heartStormFrom, 0)) / 1000) : 0;
   const msLeft = msActive ? Math.max(0, (num(p.live?.heartStormUntil, 0) - now) / 1000) : 0;
   const msEnv = msActive ? clamp(Math.min(msElapsed / 0.55, msLeft / 0.65), 0, 1) : 0;
 
   for (const id of [0, 3]) {
-    const msMatch = id === 0 ? msFx.includes('snow') : msFx.includes('star_twinkle');
+    const msMatch = id === 0 ? (msFx.includes('snow') || sfxPetal) : (msFx.includes('star_twinkle') || sfxStar);
     const liveFx = id === 0 ? msMatch : (num(p.live?.giftBurstUntil, 0) > now || msMatch);
     if (!liveFx && (!Array.isArray(p.fx) || !p.fx.includes(id))) continue;
-    const baseCount = id === 0 ? (tetMode ? (msMatch ? 44 : 30) : (msMatch ? 80 : 55)) : (msMatch ? 52 : 34);
+    const baseCount = id === 0 ? (tetMode ? (msMatch ? 48 : 30) : (msMatch ? 80 : 55)) : (msMatch ? 52 : 34);
     const count = Math.min(130, Math.round(baseCount * power));
     for (let i = 0; i < count; i++) {
       const seeded = salt => {
@@ -1582,7 +1850,8 @@ function drawParticles(ms) {
       if (id === 0) {
         const x = a * 720 + Math.sin(time * 0.75 + b * 9) * (tetMode ? 36 : 25);
         const y = (b * 1280 + time * (35 + detail * 75)) % 1280;
-        const alpha = ((tetMode ? 150 + detail * 95 : 75 + detail * 130) / 255) * (msMatch && !(Array.isArray(p.fx) && p.fx.includes(0)) ? msEnv : 1);
+        const fxEnv = sfxPetal ? 1 : (msMatch && !(Array.isArray(p.fx) && p.fx.includes(0)) ? msEnv : 1);
+        const alpha = ((tetMode ? 150 + detail * 95 : 75 + detail * 130) / 255) * fxEnv;
         if (tetMode) {
           drawApricotBlossom(fxCtx, x, y, 5.2 + detail * 6.5, time * (0.8 + detail * 1.5) + i * 1.3, alpha);
         } else {
@@ -1592,8 +1861,8 @@ function drawParticles(ms) {
           fxCtx.fill();
         }
       } else {
-        const alpha = Math.pow(Math.max(0, Math.sin(time * 2.1 + detail * 16)), 6) *
-          (msMatch && !(Array.isArray(p.fx) && p.fx.includes(3)) && num(p.live?.giftBurstUntil, 0) <= now ? msEnv : 1);
+        const starEnv = sfxStar ? 1 : (msMatch && !(Array.isArray(p.fx) && p.fx.includes(3)) && num(p.live?.giftBurstUntil, 0) <= now ? msEnv : 1);
+        const alpha = Math.pow(Math.max(0, Math.sin(time * 2.1 + detail * 16)), 6) * starEnv;
         if (alpha < 0.01) continue;
         const x = 40 + a * 640, y = 140 + b * 1050, r = 3 + detail * 10;
         fxCtx.beginPath();
@@ -1783,8 +2052,11 @@ let wasAnimating = false;
 function animTick(ms) {
   const p = state.project;
   const now = Date.now();
+  const sfx = p.live?.scene3dRuntime || {};
+  const sfxActive = num(sfx.petalUntil, 0) > now || num(sfx.starUntil, 0) > now || num(sfx.windUntil, 0) > now || num(sfx.garlandUntil, 0) > now || num(sfx.spinUntil, 0) > now;
   const animating =
     needsStudio3dStage() ||
+    sfxActive ||
     (Array.isArray(p.fx) && p.fx.some(id => id === 0 || id === 3)) ||
     num(p.live?.heartStormUntil, 0) > now ||
     num(p.live?.giftBurstUntil, 0) > now ||
@@ -1827,7 +2099,7 @@ function onLayerPointerDown(e) {
   const py = (e.clientY - rect.top) * k;
 
   if (isTree) {
-    const tf = treeTransform();
+    const tf = activeTreeBox();
     if (!tf) return;
     const corners = [
       [-tf.w / 2, -tf.h / 2], [tf.w / 2, -tf.h / 2], [tf.w / 2, tf.h / 2], [-tf.w / 2, tf.h / 2],
@@ -1838,43 +2110,60 @@ function onLayerPointerDown(e) {
     activeDrag = {
       type: corner !== null ? 'scale' : 'move',
       target: 'tree',
+      is3dTree: isTree3d(),
       corner,
       startPtr: [px, py],
       startAmount: clamp(num(state.project.treeScale, 100), 10, 400),
+      startTreeX: num(state.project.treeX, 0),
+      startTreeY: num(state.project.treeY, 0),
       startCenter: [tf.cx, tf.cy],
-      treeOffset: tf.offset,
+      treeOffset: num(tf.offset, 0),
       corners,
       checkpointed: false,
       changed: false,
     };
   } else if (obj?.type === 'lion3d') {
+    const box = studioStage3d?.getLionScreenBox(obj.id) || { x: 360, y: 760, w: 180, h: 220 };
+    const corners = [
+      [box.x - box.w / 2, box.y - box.h / 2],
+      [box.x + box.w / 2, box.y - box.h / 2],
+      [box.x + box.w / 2, box.y + box.h / 2],
+      [box.x - box.w / 2, box.y + box.h / 2],
+    ];
     activeDrag = {
-      type: 'lion3d',
+      type: corner !== null ? 'lion3d_scale' : 'lion3d',
       target: 'lion3d',
       id: obj.id,
+      corner,
+      corners,
+      startCenter: [box.x, box.y],
       startPtr: [px, py],
       startX3d: num(obj.x3d, 0),
       startY3d: num(obj.y3d, 0),
+      startScale3d: clamp(num(obj.scale3d, 0.282), 0.08, 1.5),
       checkpointed: false,
       changed: false,
     };
   } else if (obj) {
-    const [w, h] = objectDimensions(obj);
-    const cx = num(obj.x, 360), cy = num(obj.y, 680);
-    const rotRad = num(obj.rot, 0) * Math.PI / 180;
+    const visObj = liveVisual(obj, Date.now(), 0) || obj;
+    const [w, h] = objectDimensions(visObj);
+    const cx = num(visObj.x, num(obj.x, 360)), cy = num(visObj.y, num(obj.y, 680));
+    const rotRad = num(visObj.rot, num(obj.rot, 0)) * Math.PI / 180;
     const corners = [
       [-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2],
     ].map(([dx, dy]) => {
       const c = Math.cos(rotRad), s = Math.sin(rotRad);
       return [cx + c * dx - s * dy, cy + s * dx + c * dy];
     });
+    const isPinnedLive = obj.live === true && obj.treeAttached !== false;
     activeDrag = {
       type: corner !== null ? 'scale' : 'move',
       target: 'object',
       id: obj.id,
+      isPinnedLive,
       corner,
       startPtr: [px, py],
-      startAmount: clamp(num(obj.size, 94), 12, 1200),
+      startAmount: clamp(num(visObj.size, num(obj.size, 94)), 12, 1200),
       startCenter: [cx, cy],
       corners,
       checkpointed: false,
@@ -1945,14 +2234,51 @@ viewport.addEventListener('pointermove', e => {
     return;
   }
 
-  if (d.type === 'lion3d') {
+  if (d.type === 'lion3d' || d.type === 'lion3d_scale') {
     const obj = (state.project.objects || []).find(o => o.id === d.id);
     if (!obj || !studioStage3d) return;
-    const delta = studioStage3d.screenDeltaToLionDelta(px - d.startPtr[0], py - d.startPtr[1]);
-    obj.x3d = +clamp(d.startX3d + delta.dx3d, -3, 3).toFixed(2);
-    obj.y3d = +clamp(d.startY3d + delta.dy3d, -0.5, 2).toFixed(2);
+    const dx = px - d.startPtr[0];
+    const dy = py - d.startPtr[1];
+
+    if (d.type === 'lion3d_scale') {
+      const anchor = d.corners[(d.corner + 2) % 4];
+      const diagX = d.corners[d.corner][0] - anchor[0];
+      const diagY = d.corners[d.corner][1] - anchor[1];
+      const lenSq = Math.max(0.001, diagX * diagX + diagY * diagY);
+      const ratio = Math.max(0.05, ((diagX + dx) * diagX + (diagY + dy) * diagY) / lenSq);
+      const nextScale = +clamp(d.startScale3d * ratio, 0.08, 1.5).toFixed(3);
+      const f = nextScale / Math.max(0.01, d.startScale3d);
+      const newCx = anchor[0] + diagX * f * 0.5;
+      const newCy = anchor[1] + diagY * f * 0.5;
+      const shift = studioStage3d.screenDeltaToLionDelta(newCx - d.startCenter[0], newCy - d.startCenter[1]);
+      obj.scale3d = nextScale;
+      obj.x3d = +clamp(d.startX3d + shift.dx3d, -4.5, 4.5).toFixed(2);
+      obj.y3d = +clamp(d.startY3d + shift.dy3d, -4.2, 6.8).toFixed(2);
+      const box = studioStage3d.getLionScreenBox(obj.id);
+      byId('toast').textContent = box
+        ? `Lân ${Math.round(box.w)} × ${Math.round(box.h)} px · ${nextScale.toFixed(3)}`
+        : `Kích thước Lân: ${nextScale.toFixed(3)}`;
+    } else {
+      const delta = studioStage3d.screenDeltaToLionDelta(dx, dy);
+      let nextX = clamp(d.startX3d + delta.dx3d, -4.5, 4.5);
+      let nextY = clamp(d.startY3d + delta.dy3d, -4.2, 6.8);
+      if (state.snap) {
+        const snapX = Math.abs(nextX) < 0.08;
+        const snapY = Math.abs(d.startCenter[1] + dy - 640) < 7;
+        if (snapX) nextX = 0;
+        if (snapY) {
+          const snapDelta = studioStage3d.screenDeltaToLionDelta(0, 640 - d.startCenter[1]);
+          nextY = clamp(d.startY3d + snapDelta.dy3d, -4.2, 6.8);
+        }
+        board.classList.toggle('gx', snapX);
+        board.classList.toggle('gy', snapY);
+      }
+      obj.x3d = +nextX.toFixed(2);
+      obj.y3d = +nextY.toFixed(2);
+      byId('toast').textContent = `Lân X: ${obj.x3d} · Y: ${obj.y3d}`;
+    }
+
     d.changed = true;
-    byId('toast').textContent = `Lân X: ${obj.x3d} · Y: ${obj.y3d}`;
     renderSceneFrame(performance.now());
     syncLionPlaceInputs(obj);
     const now = performance.now();
@@ -1960,7 +2286,11 @@ viewport.addEventListener('pointermove', e => {
       lastPatchTime = now;
       const cp = !d.checkpointed;
       d.checkpointed = true;
-      call('patchObject', { id: obj.id, checkpoint: cp, fields: { x3d: obj.x3d, y3d: obj.y3d } }).catch(() => {});
+      call('patchObject', {
+        id: obj.id,
+        checkpoint: cp,
+        fields: { x3d: obj.x3d, y3d: obj.y3d, scale3d: obj.scale3d },
+      }).catch(() => {});
     }
     return;
   }
@@ -1997,10 +2327,16 @@ viewport.addEventListener('pointermove', e => {
   const shouldSend = now - lastPatchTime >= 35;
 
   if (d.target === 'tree') {
-    state.project.treeX = clamp(Math.round(cx - 360), -360, 360);
-    state.project.treeY = clamp(Math.round(cy - 680 - d.treeOffset * amount / 100), -640, 640);
-    state.project.treeScale = Math.round(amount);
-    const tf = treeTransform();
+    if (d.is3dTree) {
+      state.project.treeX = clamp(Math.round(d.startTreeX + (cx - d.startCenter[0])), -360, 360);
+      state.project.treeY = clamp(Math.round(d.startTreeY + (cy - d.startCenter[1])), -640, 640);
+      state.project.treeScale = Math.round(amount);
+    } else {
+      state.project.treeX = clamp(Math.round(cx - 360), -360, 360);
+      state.project.treeY = clamp(Math.round(cy - 680 - d.treeOffset * amount / 100), -640, 640);
+      state.project.treeScale = Math.round(amount);
+    }
+    const tf = activeTreeBox();
     if (tf) byId('toast').textContent = `${Math.round(tf.w)} × ${Math.round(tf.h)} px`;
     if (shouldSend) {
       lastPatchTime = now;
@@ -2014,19 +2350,26 @@ viewport.addEventListener('pointermove', e => {
   } else {
     const obj = (state.project.objects || []).find(o => o.id === d.id);
     if (!obj) return;
-    obj.x = clamp(Math.round(cx), 0, 720);
-    obj.y = clamp(Math.round(cy), 0, 1280);
+    const onlyResizePinned = d.type === 'scale' && d.isPinnedLive;
+    if (!onlyResizePinned) {
+      obj.x = clamp(Math.round(cx), 0, 720);
+      obj.y = clamp(Math.round(cy), 0, 1280);
+    }
     obj.size = Math.round(amount);
+    if (d.type === 'scale' && obj.live === true) obj.manualSize = true;
     const [ow, oh] = objectDimensions(obj);
     byId('toast').textContent = `${Math.round(ow)} × ${Math.round(oh)} px`;
     if (shouldSend) {
       lastPatchTime = now;
       const cp = !d.checkpointed;
       d.checkpointed = true;
+      const patchFields = onlyResizePinned
+        ? { size: obj.size, manualSize: true }
+        : { x: obj.x, y: obj.y, size: obj.size, ...(obj.manualSize ? { manualSize: true } : {}) };
       call('patchObject', {
         id: obj.id,
         checkpoint: cp,
-        fields: { x: obj.x, y: obj.y, size: obj.size },
+        fields: patchFields,
       }).then(applyGeometryPatch).catch(() => {});
     }
   }
@@ -2059,15 +2402,23 @@ function releaseDrag() {
     } else if (d.target === 'lion3d') {
       const obj = (state.project.objects || []).find(o => o.id === d.id);
       if (obj) {
-        call('patchObject', { id: obj.id, checkpoint: cp, fields: { x3d: obj.x3d, y3d: obj.y3d } }).catch(() => {});
+        call('patchObject', {
+          id: obj.id,
+          checkpoint: cp,
+          fields: { x3d: obj.x3d, y3d: obj.y3d, scale3d: obj.scale3d },
+        }).catch(() => {});
       }
     } else if (d.target === 'object') {
       const obj = (state.project.objects || []).find(o => o.id === d.id);
       if (obj) {
+        const onlyResizePinned = d.type === 'scale' && d.isPinnedLive;
+        const patchFields = onlyResizePinned
+          ? { size: obj.size, manualSize: true }
+          : { x: obj.x, y: obj.y, size: obj.size, ...(obj.manualSize ? { manualSize: true } : {}) };
         call('patchObject', {
           id: obj.id,
           checkpoint: cp,
-          fields: { x: obj.x, y: obj.y, size: obj.size },
+          fields: patchFields,
         }).then(applyGeometryPatch).catch(() => {});
       }
     }
@@ -2116,7 +2467,7 @@ function currentFieldSpecs() {
 
 function syncLionPlaceInputs(obj) {
   if (!obj) return;
-  const map = { x3d: [-3, 3], z3d: [-2, 3], y3d: [-0.5, 2], scale3d: [0.12, 0.85], yawDeg: [-180, 180] };
+  const map = { x3d: [-4.5, 4.5], z3d: [-3, 4], y3d: [-4.2, 6.8], scale3d: [0.08, 1.5], yawDeg: [-180, 180] };
   for (const [k, [lo, hi]] of Object.entries(map)) {
     const r = byId('lion-r-' + k);
     const n = byId('lion-n-' + k);
@@ -2124,7 +2475,7 @@ function syncLionPlaceInputs(obj) {
     const v = num(obj[k], 0);
     r.value = v;
     if (document.activeElement !== n) n.value = v;
-    r.style.setProperty('--v', (100 * (v - lo) / (hi - lo)) + '%');
+    r.style.setProperty('--v', clamp(100 * (v - lo) / (hi - lo), 0, 100) + '%');
   }
 }
 
@@ -2149,6 +2500,17 @@ function syncSliderValues() {
     r.value = val;
     r.style.setProperty('--v', (100 * (val - min) / (max - min)) + '%');
   });
+}
+
+function ruleShortcut(target) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.innerHTML = icon('radio') + (target === 'trees' ? 'Luật LIVE cho cây 3D' : 'Luật LIVE cho Lân múa');
+  btn.onclick = () => {
+    state.liveTab = target;
+    setPage('live');
+  };
+  return btn;
 }
 
 function renderProperties() {
@@ -2215,6 +2577,7 @@ function renderProperties() {
         }
       } else if (obj) {
         obj[key] = val;
+        if (key === 'size' && obj.live === true) obj.manualSize = true;
       }
       r.value = val;
       n.value = val;
@@ -2229,7 +2592,8 @@ function renderProperties() {
           const fields = state.inspectorTab === 'fx' ? { treeFilter: state.project.treeFilter } : { [key]: val };
           call('patchTree', { checkpoint: cp, fields }).then(applyGeometryPatch).catch(() => {});
         } else if (obj) {
-          call('patchObject', { id: obj.id, checkpoint: cp, fields: { [key]: val } }).then(applyGeometryPatch).catch(() => {});
+          const fields = key === 'size' && obj.live === true ? { size: val, manualSize: true } : { [key]: val };
+          call('patchObject', { id: obj.id, checkpoint: cp, fields }).then(applyGeometryPatch).catch(() => {});
         }
       }
       if (final && deferredPush) {
@@ -2270,7 +2634,7 @@ function renderProperties() {
     const stats = studioStage3d?.getTreeStats?.();
     const statText = stats
       ? `${fmtNum(stats.tipCount)} nhánh · ${fmtNum(stats.flowerCount)} hoa · ${fmtNum(stats.budCount)} nụ`
-      : 'Tự động map điểm bám dọc cành 3D theo gió';
+      : 'Điểm treo tự di chuyển theo cành cây';
 
     const patch3d = (fields, checkpoint = false) => {
       state.project.tree3dOptions = { ...(state.project.tree3dOptions || {}), ...fields };
@@ -2316,7 +2680,7 @@ function renderProperties() {
     const secCanopy = document.createElement('details');
     secCanopy.className = 'prop-sec';
     secCanopy.open = true;
-    secCanopy.innerHTML = `<summary>Cành và hoa (Eteru V2)</summary><div class="prop-stats">${esc(statText)}</div>`;
+    secCanopy.innerHTML = `<summary>Cành và hoa</summary><div class="prop-stats">${esc(statText)}</div>`;
     const presetRow = document.createElement('div');
     presetRow.className = 'prop-btn-row';
     for (const [label, lv, fl] of [['Gốc', 0, 3870], ['Dày', 5, 8000], ['Rất dày', 8, 11000]]) {
@@ -2337,7 +2701,7 @@ function renderProperties() {
     bloomBtn.innerHTML = icon('sparkles') + 'Phát hiệu ứng Hoa nở';
     bloomBtn.onclick = () => patch3d({ bloomSeq: num(opts.bloomSeq, 0) + 1 }, false);
     secCanopy.append(bloomBtn);
-    extra.append(secCanopy);
+    extra.append(ruleShortcut('trees'), secCanopy);
 
     const secWind = document.createElement('details');
     secWind.className = 'prop-sec';
@@ -2444,7 +2808,7 @@ function renderProperties() {
       dyeGrid.append(b);
     }
     dyeSec.append(dyeGrid);
-    extra.append(dyeSec);
+    extra.append(ruleShortcut('lions'), dyeSec);
 
     // 2. Động tác và bài múa (35 clips — exact match with user screenshot #1)
     const actSec = document.createElement('details');
@@ -2508,15 +2872,15 @@ function renderProperties() {
     actSec.append(idleWrap, idleSel);
     extra.append(actSec);
 
-    // 3. Vị trí và kích thước (5 sliders — exact match with user screenshot #2)
+    // 3. Vị trí và kích thước (5 sliders — expanded full 9:16 stage range + canvas 4-corner scale)
     const placeSec = document.createElement('details');
     placeSec.className = 'prop-sec';
     placeSec.open = true;
-    placeSec.innerHTML = `<summary>Vị trí và kích thước</summary>`;
-    addLionSlider(placeSec, 'x3d', 'Vị trí ngang', -3, 3, 0.01, 1.29, '', true);
-    addLionSlider(placeSec, 'z3d', 'Trước / sau', -2, 3, 0.01, 2.38, '', true);
-    addLionSlider(placeSec, 'y3d', 'Độ cao', -0.5, 2, 0.01, 0, '', true);
-    addLionSlider(placeSec, 'scale3d', 'Kích thước', 0.12, 0.85, 0.001, 0.282, '', true);
+    placeSec.innerHTML = `<summary>Vị trí và kích thước</summary><div class="prop-stats">Kéo trực tiếp Lân để đổi vị trí · kéo 4 góc trắng để phóng to/thu nhỏ</div>`;
+    addLionSlider(placeSec, 'x3d', 'Vị trí ngang', -4.5, 4.5, 0.01, 1.29, '', true);
+    addLionSlider(placeSec, 'z3d', 'Trước / sau', -3, 4, 0.01, 2.38, '', true);
+    addLionSlider(placeSec, 'y3d', 'Độ cao', -4.2, 6.8, 0.01, 0, '', true);
+    addLionSlider(placeSec, 'scale3d', 'Kích thước', 0.08, 1.5, 0.005, 0.282, '', true);
     addLionSlider(placeSec, 'yawDeg', 'Hướng mặt', -180, 180, 1, -20, '°', true);
     extra.append(placeSec);
 
@@ -2851,8 +3215,15 @@ function renderLayerList() {
 // --- LIVE & OBS Workspaces ---
 function workspaceSignature() {
   if (state.page === 'live') {
+    if (state.liveTab === 'trees' || state.liveTab === 'lions') {
+      return JSON.stringify([state.liveTab, ruleFilter[state.liveTab], state.project.live?.lionRules,
+        state.project.live?.heartMilestone, state.tiktok.connected, state.tiktok.connecting, state.tiktok.viewerCount,
+        state.project.treeMode, state.project.tree3dId, state.catalog?.gifts?.length,
+        (state.project.objects || []).filter(o => o.type === 'lion3d').map(o => [o.id, o.name, o.hidden])]);
+    }
     return JSON.stringify({
-      p: 'live', tab: state.liveTab, season: state.activeSeason,
+      p: 'live', tab: state.liveTab, sub: state.configSubTab, season: state.activeSeason,
+      treeMode: state.project.treeMode,
       live: state.project.live, hangLen: (state.project.hangPoints || []).length,
       lions: (state.project.objects || []).filter(o => o.type === 'lion3d').map(o => [o.id, o.name, o.hidden]),
       tiktok: state.tiktok,
@@ -2868,7 +3239,7 @@ function renderWorkspaceIfChanged(force = false) {
   if (state.page === 'decor') return;
   const sig = workspaceSignature();
   if (!force && sig === lastWsSig) return;
-  if (!force && byId('workspace').contains(document.activeElement) && document.activeElement.matches('input,select')) return;
+  if (!force && byId('workspace').contains(document.activeElement) && document.activeElement.matches('input,select,textarea')) return;
   lastWsSig = sig;
   const ws = byId('workspace');
   if (state.page === 'live') renderLiveWorkspace(ws);
@@ -2883,7 +3254,431 @@ function liveNumHtml(key, label, val, min, max, suffix = '', disabled = false) {
   return `<div class="ws-row"><span>${label}</span><div class="ws-row-wrap"><input class="ws-input" type="number" data-live-num="${key}" value="${Math.round(num(val, 0))}" min="${min}" max="${max}"${disabled ? ' disabled' : ''}>${suffix ? `<span class="ws-muted">${suffix}</span>` : ''}</div></div>`;
 }
 
+function liveRangeHtml(key, label, val, min, max, suffix = '', disabled = false) {
+  const v = clamp(Math.round(num(val, min)), min, max);
+  const pct = (100 * (v - min) / Math.max(1, max - min)).toFixed(1);
+  return `<div class="ws-range-row">
+    <span>${label}</span>
+    <input type="range" data-live-range="${key}" min="${min}" max="${max}" value="${v}" style="--v:${pct}%"${disabled ? ' disabled' : ''}>
+    <div class="num"><input type="number" data-live-num="${key}" min="${min}" max="${max}" value="${v}"${disabled ? ' disabled' : ''}>${suffix}</div>
+  </div>`;
+}
+
+const TREE_3D_EVENT_ACTIONS = [
+  ['bloom', 'Cây nở hoa'],
+  ['wind_gust', 'Tăng gió mạnh'],
+  ['petal_storm', 'Mưa cánh hoa rơi'],
+  ['garland_sweep', 'Dây phát sáng thân cây'],
+  ['festive_spin', 'Xoay lung linh 3D'],
+  ['star_burst', 'Bùng sao lấp lánh'],
+];
+
+const POPULAR_GIFT_NAMES = new Set([
+  'rose', 'tiktok', 'gg', 'finger heart', 'perfume', 'doughnut', 'hand heart', 'rosa',
+  'heart me', 'corgi', 'money gun', 'galaxy', 'lion', 'tiktok universe', 'whale diving',
+  'swan', 'confetti', 'fireworks', 'love you', 'ice cream cone', 'logo tiktok',
+]);
+
+function isPopularGift(g) {
+  const n = String(g?.name || '').trim().toLowerCase();
+  const vi = String(g?.vi || '').trim().toLowerCase();
+  return POPULAR_GIFT_NAMES.has(n) || POPULAR_GIFT_NAMES.has(vi) || /hoa h[oồ]ng|sư tử|ngân hà|vũ trụ|corgi/i.test(vi);
+}
+
+const coupletLabels = {
+  '{sender}': '[Người tặng]', '{gift}': '[Tên quà]', '{qty}': '[Số lượng]',
+  '{coins}': '[Số xu]', '{hearts}': '[Tổng tim]',
+};
+function coupletText(text, saving = false) {
+  for (const [token, label] of Object.entries(coupletLabels)) {
+    text = saving ? text.replaceAll(label, token) : text.replaceAll(token, label);
+  }
+  return text;
+}
+
+const RULE_EVENTS = [
+  ['gift_id', 'Chọn quà', 'Khi nhận một trong các quà đã chọn'],
+  ['gift_coins', 'Giá trị xu', 'Khi giá trị quà nằm trong khoảng đã đặt'],
+  ['gift_combo', 'Combo', 'Khi số quà liên tiếp đạt mức đã đặt'],
+  ['gift_any', 'Mọi quà', 'Mỗi khi người xem tặng quà'],
+  ['member_join', 'Vào phòng', 'Khi có khán giả mới vào phòng LIVE'],
+  ['heart_milestone', 'Mốc tim', 'Khi đạt mốc tim'],
+  ['follow', 'Theo dõi', 'Khi có người theo dõi kênh'],
+  ['share', 'Chia sẻ', 'Khi người xem chia sẻ LIVE'],
+  ['chat_keyword', 'Bình luận', 'Khi bình luận chứa từ khóa'],
+];
+const ruleFilter = { trees: { event: 'all', q: '', status: 'all' }, lions: { event: 'all', q: '', status: 'all' } };
+let giftPickerRefreshHook = null;
+
+function openGiftPickerModal(initialIds, onApply) {
+  const dlg = byId('gift-picker-modal');
+  if (!dlg) return;
+  const picked = new Set((initialIds || []).map(String).filter(Boolean));
+  let search = '';
+  let coinRange = 'all';
+  let sortBy = 'popular';
+  let pageLimit = 60;
+
+  const coinRanges = [
+    ['all', 'Tất cả mức xu'],
+    ['1-10', '1 – 10 xu'],
+    ['11-99', '11 – 99 xu'],
+    ['100-999', '100 – 999 xu'],
+    ['1000-9999', '1k – 9.9k xu'],
+    ['10000+', '≥ 10k VIP'],
+  ];
+
+  const filterGifts = () => {
+    const all = Array.isArray(state.catalog?.gifts) ? state.catalog.gifts : [];
+    const q = normText(search).trim();
+    let list = all.filter(g => {
+      const c = num(g.coins, 0);
+      if (coinRange === '1-10' && (c < 1 || c > 10)) return false;
+      if (coinRange === '11-99' && (c < 11 || c > 99)) return false;
+      if (coinRange === '100-999' && (c < 100 || c > 999)) return false;
+      if (coinRange === '1000-9999' && (c < 1000 || c > 9999)) return false;
+      if (coinRange === '10000+' && c < 10000) return false;
+      if (q && !normText(`${g.vi || ''} ${g.name || ''} ${g.id || ''}`).includes(q)) return false;
+      return true;
+    });
+    if (sortBy === 'popular') {
+      list = [...list].sort((a, b) => {
+        const pa = picked.has(String(a.id)) ? 2 : isPopularGift(a) ? 1 : 0;
+        const pb = picked.has(String(b.id)) ? 2 : isPopularGift(b) ? 1 : 0;
+        if (pa !== pb) return pb - pa;
+        return num(a.coins, 0) - num(b.coins, 0);
+      });
+    } else if (sortBy === 'asc') {
+      list = [...list].sort((a, b) => num(a.coins, 0) - num(b.coins, 0));
+    } else if (sortBy === 'desc') {
+      list = [...list].sort((a, b) => num(b.coins, 0) - num(a.coins, 0));
+    } else {
+      list = [...list].sort((a, b) => String(a.vi || a.name || '').localeCompare(String(b.vi || b.name || ''), 'vi'));
+    }
+    return list;
+  };
+
+  const paintGrid = () => {
+    const grid = dlg.querySelector('#gp-grid');
+    const info = dlg.querySelector('#gp-info');
+    const doneBtn = dlg.querySelector('#gp-done');
+    const list = filterGifts();
+    const totalAll = (state.catalog?.gifts || []).length;
+    const shown = list.slice(0, pageLimit);
+    if (info) info.textContent = `Đang hiện ${fmtNum(shown.length)} / ${fmtNum(list.length)} kết quả (Tổng kho: ${fmtNum(totalAll)} quà TikTok)`;
+    if (doneBtn) doneBtn.textContent = `Xong (Đã chọn ${picked.size} quà)`;
+    if (!grid) return;
+    if (!shown.length) {
+      grid.innerHTML = '<div class="ws-muted" style="grid-column:1/-1;padding:18px;text-align:center">Không tìm thấy quà phù hợp. Thử đổi từ khóa hoặc nhấn “Tải mới từ TikTok”.</div>';
+      return;
+    }
+    let html = shown.map(g => {
+      const gid = String(g.id ?? '');
+      const on = picked.has(gid);
+      const label = g.vi || g.name || ('Quà #' + gid);
+      const img = resolveAssetUrl(g.src || '');
+      return `<button type="button" class="gp-card${on ? ' picked' : ''}" data-gid="${esc(gid)}">
+        ${img ? `<img src="${esc(img)}" alt="" loading="lazy">` : ''}
+        <div class="gp-meta"><b>${esc(label)}</b><span>${fmtNum(g.coins)} xu</span><small>#${esc(gid)}</small></div>
+      </button>`;
+    }).join('');
+    if (list.length > shown.length) {
+      const rem = list.length - shown.length;
+      html += `<button type="button" id="gp-more" class="primary" style="grid-column:1/-1;min-height:36px">Tải thêm ${Math.min(80, rem)} quà nữa (còn ${fmtNum(rem)} quà)</button>`;
+    }
+    grid.innerHTML = html;
+    grid.querySelectorAll('.gp-card').forEach(btn => {
+      btn.onclick = () => {
+        const gid = btn.dataset.gid;
+        if (picked.has(gid)) picked.delete(gid);
+        else picked.add(gid);
+        btn.classList.toggle('picked', picked.has(gid));
+        if (doneBtn) doneBtn.textContent = `Xong (Đã chọn ${picked.size} quà)`;
+      };
+    });
+    const moreBtn = grid.querySelector('#gp-more');
+    if (moreBtn) {
+      moreBtn.onclick = () => { pageLimit += 80; paintGrid(); };
+    }
+  };
+
+  dlg.innerHTML = `
+    <div class="ws-row">
+      <h2>${icon('sparkles')} Kho Quà TikTok LIVE</h2>
+      <button type="button" id="gp-sync" class="primary">${icon('refresh-cw')} Tải mới từ TikTok</button>
+    </div>
+    <div class="gp-controls">
+      <div class="rules-search" style="flex:1"><i style="display:flex">${icon('search')}</i><input id="gp-search" type="search" placeholder="Tìm tên tiếng Việt, tiếng Anh hoặc mã ID quà (vd: Rose, Hoa hồng, Galaxy, 5655)…"></div>
+      <select id="gp-sort" class="ws-select" style="width:155px">
+        <option value="popular">Phổ biến trước</option>
+        <option value="asc">Giá xu tăng dần</option>
+        <option value="desc">Giá xu giảm dần</option>
+        <option value="az">Tên A → Z</option>
+      </select>
+    </div>
+    <div class="gp-coins">${coinRanges.map(([k, l]) => `<button type="button" data-cr="${k}" class="${k === coinRange ? 'active' : ''}">${l}</button>`).join('')}</div>
+    <div id="gp-grid" class="gp-grid"></div>
+    <div class="gp-foot">
+      <span id="gp-info" class="ws-muted"></span>
+      <div class="ws-row-wrap">
+        <button type="button" id="gp-clear">Bỏ chọn hết</button>
+        <button type="button" id="gp-cancel">Hủy</button>
+        <button type="button" id="gp-done" class="primary">Xong</button>
+      </div>
+    </div>`;
+
+  dlg.querySelector('#gp-search').oninput = e => { search = e.target.value; pageLimit = 60; paintGrid(); };
+  dlg.querySelector('#gp-sort').onchange = e => { sortBy = e.target.value; pageLimit = 60; paintGrid(); };
+  dlg.querySelectorAll('[data-cr]').forEach(btn => {
+    btn.onclick = () => {
+      coinRange = btn.dataset.cr;
+      pageLimit = 60;
+      dlg.querySelectorAll('[data-cr]').forEach(b => b.classList.toggle('active', b.dataset.cr === coinRange));
+      paintGrid();
+    };
+  });
+  dlg.querySelector('#gp-sync').onclick = () => runCmd('refreshTikTokGifts');
+  dlg.querySelector('#gp-clear').onclick = () => { picked.clear(); paintGrid(); };
+  dlg.querySelector('#gp-cancel').onclick = () => { giftPickerRefreshHook = null; dlg.close(); };
+  dlg.querySelector('#gp-done').onclick = () => { giftPickerRefreshHook = null; dlg.close(); onApply([...picked]); };
+  dlg.onclose = () => { giftPickerRefreshHook = null; };
+  giftPickerRefreshHook = () => { if (dlg.open) paintGrid(); };
+
+  paintGrid();
+  if (!dlg.open) dlg.showModal();
+  dlg.querySelector('#gp-search')?.focus();
+}
+
+function openRuleModal(initialRule, isTree, onSave) {
+  const dlg = byId('rule-modal');
+  if (!dlg) return;
+  const draft = JSON.parse(JSON.stringify(initialRule));
+  draft.trigger = draft.trigger || { type: 'gift_id', giftIds: [], minCoins: 100, maxCoins: 0, minCombo: 5, everyN: 1, memberFilter: '', keyword: '' };
+  draft.target = draft.target || { mode: 'all', lionIds: [] };
+  draft.action = draft.action || { lionEnabled: !isTree, clip: 10, repeat: 1, treeActions: isTree ? ['bloom'] : [], treeDurationSec: 8, windStrength: 2.0, petalDensity: 60, coupletOverride: { enabled: false, line1: 'CẢM ƠN\n{sender}', line2: '', holdSeconds: 4.5 } };
+  draft.action.lionEnabled = !isTree;
+  draft.policy = draft.policy || { interrupt: 'higher_priority', cooldownMs: 3000, returnToIdle: true };
+
+  const lionsOnStage = (state.project.objects || []).filter(o => o.type === 'lion3d');
+  const clips = getLionClipsList();
+  const interruptTypes = [
+    ['higher_priority', 'Ưu tiên cao cắt ngang'],
+    ['queue', 'Xếp hàng chờ (tối đa 8)'],
+    ['immediate', 'Diễn ngay lập tức'],
+    ['drop_if_busy', 'Bỏ qua nếu Lân đang bận'],
+  ];
+
+  const renderDlg = () => {
+    const trig = draft.trigger;
+    const act = draft.action;
+    const targ = draft.target;
+    const pol = draft.policy;
+    const cpOvr = act.coupletOverride || (act.coupletOverride = { enabled: false, line1: 'CẢM ƠN\n{sender}', line2: '', holdSeconds: 4.5 });
+    const tType = trig.type || 'gift_id';
+    const giftsCatalog = Array.isArray(state.catalog?.gifts) ? state.catalog.gifts : [];
+    const giftById = new Map(giftsCatalog.map(g => [String(g.id), g]));
+    const rawIds = Array.isArray(trig.giftIds) ? trig.giftIds.map(String).filter(Boolean) : [];
+    const treeSet = new Set(Array.isArray(act.treeActions) ? act.treeActions : []);
+    const selLionIds = new Set((targ.lionIds || []).map(Number));
+
+    let trigHtml = '';
+    if (tType === 'gift_id') {
+      const tagsHtml = rawIds.length
+        ? rawIds.map(gid => {
+            const g = giftById.get(gid);
+            const gLabel = g ? `${g.vi || g.name} (${fmtNum(g.coins)} xu)` : `#${gid}`;
+            const gImg = g?.src ? resolveAssetUrl(g.src) : '';
+            return `<span class="gift-tag">${gImg ? `<img src="${esc(gImg)}" alt="">` : ''}<span>${esc(gLabel)}</span><button type="button" data-rm-gid="${esc(gid)}">×</button></span>`;
+          }).join('')
+        : '<div class="ws-muted">Chưa chọn quà nào. Bấm nút bên dưới để chọn từ toàn bộ kho quà TikTok.</div>';
+      trigHtml = `
+        <div class="gift-tags">${tagsHtml}</div>
+        <div class="ws-row-wrap">
+          <button type="button" id="rm-pick-gifts" class="primary">${icon('sparkles')} Chọn quà từ kho TikTok (${fmtNum(giftsCatalog.length)} quà)</button>
+        </div>
+        <label class="rule-field">Hoặc nhập nhanh mã ID quà (ngăn bởi dấu phẩy)
+          <input class="tt-text-input" id="rm-gift-ids" value="${esc(rawIds.join(', '))}" placeholder="vd: 5655, 5269, 11046">
+        </label>`;
+    } else if (tType === 'gift_coins') {
+      trigHtml = `<div class="rule-grid-2">
+        <label class="rule-field">Xu tối thiểu<input class="ws-input" type="number" min="0" id="rm-min-coins" value="${num(trig.minCoins, 1)}"></label>
+        <label class="rule-field">Xu tối đa (0 = không giới hạn)<input class="ws-input" type="number" min="0" id="rm-max-coins" value="${num(trig.maxCoins, 0)}"></label>
+      </div>`;
+    } else if (tType === 'gift_combo') {
+      trigHtml = `<label class="rule-field">Số combo tối thiểu (≥)<input class="ws-input" type="number" min="1" id="rm-min-combo" value="${num(trig.minCombo, 5)}"></label>`;
+    } else if (tType === 'member_join') {
+      trigHtml = `<div class="rule-grid-2">
+        <label class="rule-field">Mỗi N người vào phòng (chống spam)<input class="ws-input" type="number" min="1" max="500" id="rm-every-n" value="${num(trig.everyN, 1)}"></label>
+        <label class="rule-field">Lọc tên VIP (trống = tất cả)<input class="tt-text-input" id="rm-member-filter" value="${esc(trig.memberFilter || '')}" placeholder="vd: minh_anh, vip1"></label>
+      </div>
+      <div class="ws-muted">Khuyên đặt thời gian chờ 5–10 giây (hoặc mỗi 3–5 lượt vào) nếu phòng đông khán giả.</div>`;
+    } else if (tType === 'chat_keyword') {
+      trigHtml = `<label class="rule-field">Từ khóa trong bình luận<input class="tt-text-input" id="rm-keyword" value="${esc(trig.keyword || '')}" placeholder="vd: nở hoa, múa lân, chúc tết"></label>`;
+    } else if (tType === 'heart_milestone') {
+      trigHtml = `<div class="ws-muted">Tự động kích hoạt mỗi khi đạt bội số mốc tim hiện tại (${fmtNum(state.project.live?.heartMilestone || 10000)} tim).</div>`;
+    } else {
+      trigHtml = `<div class="ws-muted">${esc(RULE_EVENTS.find(([k]) => k === tType)?.[2] || '')}</div>`;
+    }
+
+    const actionHtml = isTree
+      ? `<div class="rule-box">
+          <div class="rule-box-title"><span>2. Hiệu ứng trên Cây 3D</span><span class="ws-muted">Đã chọn ${treeSet.size}</span></div>
+          <div class="tree-fx-chips">
+            ${TREE_3D_EVENT_ACTIONS.map(([fxId, fxLabel]) => `<label class="tree-fx-chip${treeSet.has(fxId) ? ' on' : ''}"><input type="checkbox" data-rm-tfx="${fxId}"${treeSet.has(fxId) ? ' checked' : ''}><span>${esc(fxLabel)}</span></label>`).join('')}
+          </div>
+          <div class="rule-grid-2">
+            <label class="rule-field">Thời lượng (3–30 giây)<input class="ws-input" type="number" min="3" max="30" id="rm-tdur" value="${num(act.treeDurationSec, 8)}"></label>
+            ${treeSet.has('wind_gust') ? `<label class="rule-field">Cường độ gió (0.8–2.5×)<input class="ws-input" type="number" min="0.8" max="2.5" step="0.1" id="rm-wind" value="${num(act.windStrength, 2.0)}"></label>` : '<div></div>'}
+            ${treeSet.has('petal_storm') ? `<label class="rule-field">Mật độ cánh rơi (16–64)<input class="ws-input" type="number" min="16" max="64" step="2" id="rm-petal" value="${num(act.petalDensity, 60)}"></label>` : ''}
+          </div>
+        </div>`
+      : `<div class="rule-box">
+          <div class="rule-box-title"><span>2. Bài múa &amp; Điều khiển Con Lân 3D</span></div>
+          <div class="rule-grid-2">
+            <label class="rule-field">Con Lân thực hiện
+              <select class="ws-select" id="rm-tmode">
+                <option value="all"${(targ.mode || 'all') === 'all' ? ' selected' : ''}>Tất cả Lân đang hiện</option>
+                <option value="round_robin"${targ.mode === 'round_robin' ? ' selected' : ''}>Luân phiên từng con</option>
+                <option value="specific"${targ.mode === 'specific' ? ' selected' : ''}>Chọn con cụ thể</option>
+              </select>
+            </label>
+            <label class="rule-field">Động tác / Bài múa
+              <select class="ws-select" id="rm-clip">${clips.map(c => `<option value="${c.id}"${c.id === num(act.clip, 25) ? ' selected' : ''}>${esc(c.label)}</option>`).join('')}</select>
+            </label>
+            <label class="rule-field">Số lần diễn (1–5)<input class="ws-input" type="number" min="1" max="5" id="rm-rep" value="${num(act.repeat, 1)}"></label>
+            <label class="rule-field">Khi Lân đang bận
+              <select class="ws-select" id="rm-int">${interruptTypes.map(([k, l]) => `<option value="${k}"${k === (pol.interrupt || 'higher_priority') ? ' selected' : ''}>${l}</option>`).join('')}</select>
+            </label>
+          </div>
+          ${targ.mode === 'specific' ? `<div class="rule-lions-pick">${lionsOnStage.length ? lionsOnStage.map(l => `<label><input type="checkbox" data-rm-lion="${l.id}"${selLionIds.has(l.id) ? ' checked' : ''}>${esc(l.name || 'Lân #' + l.id)}</label>`).join('') : '<span class="ws-muted">Chưa có Lân 3D trên sân khấu.</span>'}</div>` : ''}
+        </div>
+        <div class="rule-box">
+          <label class="switch"><span>Dùng câu đối động cho luật này</span><input type="checkbox" id="rm-cp-on"${cpOvr.enabled ? ' checked' : ''}><span class="track"></span></label>
+          ${cpOvr.enabled ? `<div class="rule-grid-2">
+            <label class="rule-field">Vế thứ nhất<textarea class="prop-textarea" rows="2" maxlength="88" id="rm-cp1">${esc(coupletText(cpOvr.line1 ?? (tType === 'member_join' ? 'CHÀO MỪNG\n{sender}' : 'CẢM ƠN\n{sender}')))}</textarea></label>
+            <label class="rule-field">Vế thứ hai (tùy chọn)<textarea class="prop-textarea" rows="2" maxlength="88" id="rm-cp2">${esc(coupletText(cpOvr.line2 || ''))}</textarea></label>
+          </div>
+          <label class="rule-field">Giữ câu đối (giây)<input class="ws-input" type="number" min="1" max="15" step="0.5" id="rm-cphold" value="${num(cpOvr.holdSeconds, 5)}"></label>
+          <div class="ws-muted">Nhãn tự điền: ${Object.values(coupletLabels).join(' · ')}</div>` : ''}
+        </div>`;
+
+    dlg.innerHTML = `
+      <div class="ws-row">
+        <h2>${icon(isTree ? 'trees' : 'crown')} ${isTree ? 'Chỉnh sửa luật Cây 3D' : 'Chỉnh sửa luật Con Lân 3D'}</h2>
+        <label class="switch" style="width:auto;gap:8px"><span>Bật luật</span><input type="checkbox" id="rm-enabled"${draft.enabled !== false ? ' checked' : ''}><span class="track"></span></label>
+      </div>
+      <div class="rule-dialog-body">
+        <div class="rule-dialog-col">
+          <div class="rule-box">
+            <div class="rule-box-title"><span>1. Sự kiện TikTok kích hoạt</span></div>
+            <label class="rule-field">Tên luật<input class="tt-text-input" id="rm-name" value="${esc(draft.name || '')}" placeholder="Đặt tên dễ nhớ…"></label>
+            <label class="rule-field">Loại sự kiện
+              <select class="ws-select" id="rm-type">${RULE_EVENTS.map(([k, l]) => `<option value="${k}"${k === tType ? ' selected' : ''}>${l}</option>`).join('')}</select>
+            </label>
+            ${trigHtml}
+          </div>
+          <div class="rule-box">
+            <div class="rule-box-title"><span>3. Ưu tiên &amp; Chống lặp</span></div>
+            <div class="rule-grid-2">
+              <label class="rule-field">Độ ưu tiên (1–100)<input class="ws-input" type="number" min="1" max="100" id="rm-prio" value="${num(draft.priority, 50)}"></label>
+              <label class="rule-field">Thời gian chờ (giây)<input class="ws-input" type="number" min="0" max="120" id="rm-cool" value="${Math.round(num(pol.cooldownMs, 2000) / 1000)}"></label>
+            </div>
+          </div>
+        </div>
+        <div class="rule-dialog-col">${actionHtml}</div>
+      </div>
+      <div class="gp-foot">
+        <span class="ws-muted">Đồng bộ tức thì lên sân khấu xem trước &amp; OBS</span>
+        <div class="ws-row-wrap">
+          <button type="button" id="rm-cancel">Hủy</button>
+          <button type="button" id="rm-save-test">${icon('wand-sparkles')} Lưu &amp; Thử ngay</button>
+          <button type="button" id="rm-save" class="primary">${icon('save')} Lưu luật</button>
+        </div>
+      </div>`;
+
+    const syncInputsToDraft = () => {
+      draft.enabled = dlg.querySelector('#rm-enabled').checked;
+      draft.name = dlg.querySelector('#rm-name').value.trim() || (RULE_EVENTS.find(([k]) => k === draft.trigger.type)?.[1] || 'Luật mới');
+      draft.priority = clamp(Math.round(Number(dlg.querySelector('#rm-prio').value) || 50), 1, 100);
+      draft.policy.cooldownMs = Math.max(0, Math.round(Number(dlg.querySelector('#rm-cool').value) || 0)) * 1000;
+      const gIdsInp = dlg.querySelector('#rm-gift-ids');
+      if (gIdsInp) draft.trigger.giftIds = gIdsInp.value.split(',').map(s => s.trim()).filter(Boolean);
+      const minC = dlg.querySelector('#rm-min-coins'); if (minC) draft.trigger.minCoins = Math.max(0, Math.round(Number(minC.value) || 0));
+      const maxC = dlg.querySelector('#rm-max-coins'); if (maxC) draft.trigger.maxCoins = Math.max(0, Math.round(Number(maxC.value) || 0));
+      const minCb = dlg.querySelector('#rm-min-combo'); if (minCb) draft.trigger.minCombo = Math.max(1, Math.round(Number(minCb.value) || 1));
+      const evN = dlg.querySelector('#rm-every-n'); if (evN) draft.trigger.everyN = clamp(Math.round(Number(evN.value) || 1), 1, 500);
+      const mFilt = dlg.querySelector('#rm-member-filter'); if (mFilt) draft.trigger.memberFilter = mFilt.value.trim();
+      const kw = dlg.querySelector('#rm-keyword'); if (kw) draft.trigger.keyword = kw.value.trim();
+      if (isTree) {
+        draft.action.treeActions = [...dlg.querySelectorAll('[data-rm-tfx]:checked')].map(el => el.dataset.rmTfx);
+        const td = dlg.querySelector('#rm-tdur'); if (td) draft.action.treeDurationSec = clamp(Math.round(Number(td.value) || 8), 3, 30);
+        const wsInp = dlg.querySelector('#rm-wind'); if (wsInp) draft.action.windStrength = clamp(Number(wsInp.value) || 2.0, 0.8, 2.5);
+        const pdInp = dlg.querySelector('#rm-petal'); if (pdInp) draft.action.petalDensity = clamp(Math.round(Number(pdInp.value) || 60), 16, 64);
+      } else {
+        const tm = dlg.querySelector('#rm-tmode'); if (tm) draft.target.mode = tm.value;
+        const cl = dlg.querySelector('#rm-clip'); if (cl) draft.action.clip = Number(cl.value) || 25;
+        const rp = dlg.querySelector('#rm-rep'); if (rp) draft.action.repeat = clamp(Math.round(Number(rp.value) || 1), 1, 5);
+        const it = dlg.querySelector('#rm-int'); if (it) draft.policy.interrupt = it.value;
+        if (draft.target.mode === 'specific') {
+          draft.target.lionIds = [...dlg.querySelectorAll('[data-rm-lion]:checked')].map(el => Number(el.dataset.rmLion));
+        }
+        const cpOn = dlg.querySelector('#rm-cp-on');
+        if (cpOn) {
+          draft.action.coupletOverride.enabled = cpOn.checked;
+          if (cpOn.checked) {
+            const c1 = dlg.querySelector('#rm-cp1'); if (c1) draft.action.coupletOverride.line1 = coupletText(c1.value, true);
+            const c2 = dlg.querySelector('#rm-cp2'); if (c2) draft.action.coupletOverride.line2 = coupletText(c2.value, true);
+            const ch = dlg.querySelector('#rm-cphold'); if (ch) draft.action.coupletOverride.holdSeconds = clamp(Number(ch.value) || 5, 1, 15);
+          }
+        }
+      }
+    };
+
+    dlg.querySelector('#rm-type').onchange = e => {
+      syncInputsToDraft();
+      draft.trigger.type = e.target.value;
+      if (draft.trigger.type === 'member_join' && !isTree && !draft.action.coupletOverride.line1) {
+        draft.action.coupletOverride.line1 = 'CHÀO MỪNG\n{sender}';
+      }
+      renderDlg();
+    };
+    const pickBtn = dlg.querySelector('#rm-pick-gifts');
+    if (pickBtn) {
+      pickBtn.onclick = () => {
+        syncInputsToDraft();
+        openGiftPickerModal(draft.trigger.giftIds || [], nextIds => {
+          draft.trigger.giftIds = nextIds;
+          renderDlg();
+        });
+      };
+    }
+    dlg.querySelectorAll('[data-rm-gid]').forEach(btn => {
+      btn.onclick = () => {
+        syncInputsToDraft();
+        draft.trigger.giftIds = (draft.trigger.giftIds || []).filter(x => String(x) !== btn.dataset.rmGid);
+        renderDlg();
+      };
+    });
+    dlg.querySelectorAll('[data-rm-tfx]').forEach(chk => {
+      chk.onchange = () => { syncInputsToDraft(); renderDlg(); };
+    });
+    const tmSel = dlg.querySelector('#rm-tmode');
+    if (tmSel) tmSel.onchange = () => { syncInputsToDraft(); renderDlg(); };
+    const cpChk = dlg.querySelector('#rm-cp-on');
+    if (cpChk) cpChk.onchange = () => { syncInputsToDraft(); renderDlg(); };
+
+    dlg.querySelector('#rm-cancel').onclick = () => dlg.close();
+    dlg.querySelector('#rm-save').onclick = () => { syncInputsToDraft(); dlg.close(); onSave(draft, false); };
+    dlg.querySelector('#rm-save-test').onclick = () => { syncInputsToDraft(); dlg.close(); onSave(draft, true); };
+  };
+
+  renderDlg();
+  if (!dlg.open) dlg.showModal();
+}
+
 function renderLiveWorkspace(ws) {
+  const ruleTab = state.liveTab === 'trees' || state.liveTab === 'lions';
+  const isTree = state.liveTab === 'trees';
   const cfg = state.project.live || {};
   const tt = state.tiktok;
   const spec = activeSeasonSpec();
@@ -2895,11 +3690,11 @@ function renderLiveWorkspace(ws) {
     ? 'Đang kết nối…'
     : 'Chưa kết nối';
   const activeUser = draftTtUsername !== null ? draftTtUsername : (tt.username || '');
-  const activeSignUrl = draftTtSignUrl !== null ? draftTtSignUrl : (tt.signUrl || 'https://api.eulerstream.com');
+  const activeSignUrl = draftTtSignUrl ?? tt.signUrl ?? '';
   const activeTargetIdc = draftTtTargetIdc !== null ? draftTtTargetIdc : (tt.ttTargetIdc || 'useast5');
-  const engineVer = tt.connectorVersion || '2.6.0';
   const isBusy = tt.connected || tt.connecting;
 
+  let subNav = '';
   let body = '';
   if (state.liveTab === 'overview') {
     const latest = (cfg.history || [])[0];
@@ -2909,7 +3704,7 @@ function renderLiveWorkspace(ws) {
     body = `
       <div class="ws-card">
         <div class="ws-row">
-          <h3>${icon('radio')} Kết nối TikTok LIVE trực tiếp (Realtime)</h3>
+          <h3>${icon('radio')} Kết nối TikTok LIVE</h3>
           ${tt.roomId ? `<span class="ws-muted">Room #${esc(tt.roomId)}</span>` : ''}
         </div>
         <div class="tt-connect-row">
@@ -2922,22 +3717,22 @@ function renderLiveWorkspace(ws) {
             : `<button id="tt-connect-btn" class="primary">${icon('radio')} Kết nối LIVE</button>`}
         </div>
         ${recentChips}
-        <div class="ws-muted"${tt.connected ? ' style="color:#89f3c2"' : ''}>${esc(tt.status || 'Nhập @username kênh đang phát TikTok LIVE để nhận quà & tim realtime.')}</div>
+        <div class="ws-muted"${tt.connected ? ' style="color:var(--cyan)"' : ''}>${esc(displayMessage(tt.status, 'Không thể kết nối TikTok LIVE. Hãy kiểm tra kênh và thử lại.') || 'Nhập @username kênh đang phát TikTok LIVE để nhận quà, lượt tim và khán giả vào phòng.')}</div>
         ${tt.error ? `<div class="tt-err">${esc(tt.error)}</div>` : ''}
         <details>
-          <summary>Cài đặt nâng cao (API Key · Session Cookie · bảo mật DPAPI)</summary>
+          <summary>Cài đặt kết nối nâng cao</summary>
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
-            <div class="ws-muted">Động cơ kết nối: <b>zerodytrash/TikTok-Live-Connector v${esc(engineVer)}</b> · Khóa: <b>${tt.hasApiKey ? 'Đã lưu API Key (DPAPI)' : 'Miễn phí công khai'}</b></div>
+            <div class="ws-muted">Mã kết nối: <b>${tt.hasApiKey ? 'Đã lưu' : 'Dùng mặc định'}</b></div>
             <div class="ws-row-wrap">
-              <input id="tt-apikey" class="tt-text-input" style="flex:1" type="password" placeholder="${tt.hasApiKey ? 'Nhập API Key mới để thay đổi…' : 'Nhập EulerStream API Key (tùy chọn)…'}" value="${esc(draftTtApiKey)}">
-              ${tt.hasApiKey ? '<button id="tt-clear-key" type="button">Xóa Key</button>' : ''}
+              <input id="tt-apikey" class="tt-text-input" style="flex:1" type="password" placeholder="${tt.hasApiKey ? 'Nhập mã kết nối mới để thay đổi…' : 'Nhập mã kết nối (tùy chọn)…'}" value="${esc(draftTtApiKey)}">
+              ${tt.hasApiKey ? '<button id="tt-clear-key" type="button">Xóa mã</button>' : ''}
             </div>
-            <input id="tt-signurl" class="tt-text-input" type="text" placeholder="https://api.eulerstream.com" value="${esc(activeSignUrl)}">
-            <div class="ws-muted">Cookie phiên TikTok (tùy chọn · chỉ dùng cho phòng giới hạn): <b>${tt.hasSession ? 'Đã lưu sessionId (DPAPI)' : 'Chưa đặt'}</b></div>
+            <input id="tt-signurl" class="tt-text-input" type="text" placeholder="Địa chỉ kết nối tùy chỉnh (tùy chọn)" value="${esc(activeSignUrl === 'https://api.eulerstream.com' ? '' : activeSignUrl)}">
+            <div class="ws-muted">Phiên đăng nhập TikTok: <b>${tt.hasSession ? 'Đã lưu' : 'Chưa đặt'}</b></div>
             <div class="ws-row-wrap">
-              <input id="tt-sessionid" class="tt-text-input" style="flex:1" type="password" placeholder="${tt.hasSession ? 'Nhập sessionId mới để thay đổi…' : 'TikTok sessionId (tùy chọn)…'}" value="${esc(draftTtSessionId)}">
-              <input id="tt-idc" class="tt-text-input" style="width:110px" type="text" placeholder="useast5" title="tt-target-idc" value="${esc(activeTargetIdc)}">
-              ${tt.hasSession ? '<button id="tt-clear-session" type="button">Xóa Cookie</button>' : ''}
+              <input id="tt-sessionid" class="tt-text-input" style="flex:1" type="password" placeholder="${tt.hasSession ? 'Nhập mã phiên mới để thay đổi…' : 'Mã phiên TikTok (tùy chọn)…'}" value="${esc(draftTtSessionId)}">
+              <input id="tt-idc" class="tt-text-input" style="width:110px" type="text" placeholder="useast5" title="Khu vực kết nối" value="${esc(activeTargetIdc)}">
+              ${tt.hasSession ? '<button id="tt-clear-session" type="button">Xóa phiên</button>' : ''}
             </div>
           </div>
         </details>
@@ -2952,8 +3747,15 @@ function renderLiveWorkspace(ws) {
         <div class="ws-card"><div class="ws-metric-lbl">${icon('star')} Lượt tim</div><div class="ws-metric-val">${fmtNum(cfg.heartTotal)}</div></div>
       </div>
       <div class="ws-card">
-        <h3>${icon('sparkles')} Kiểm thử quà &amp; hiệu ứng ngay</h3>
-        <div class="ws-muted">Xem trước quà treo, combo và hiệu ứng mốc tim trực tiếp trên khung 9:16 và OBS (tách biệt với số liệu LIVE thật).</div>
+        <div class="ws-row">
+          <h3>${icon('sparkles')} Thử quà và hiệu ứng 3D</h3>
+          <div class="ws-row-wrap">
+            <button id="sync-tt-gifts">${icon('refresh-cw')} Đồng bộ quà TikTok (${fmtNum((state.catalog?.gifts || []).length)})</button>
+            <button data-ltab="trees">${icon('trees')} Luật cây 3D</button>
+            <button data-ltab="lions">${icon('crown')} Luật Lân múa</button>
+          </div>
+        </div>
+        <div class="ws-muted">Xem trước quà treo, dây mềm, combo và hiệu ứng mốc tim trực tiếp trên khung 9:16 và OBS.</div>
         <div class="sim-grid">
           <button class="primary" id="sim-gift-1">${icon('sparkles')} Quà ×1</button>
           <button id="sim-gift-5">${icon('layers')} Combo ×5</button>
@@ -2974,49 +3776,92 @@ function renderLiveWorkspace(ws) {
         ${latest ? historyRowHtml(latest) : '<div class="ws-muted">Chưa có quà được treo. Sự kiện mới sẽ xuất hiện tại đây.</div>'}
       </div>`;
   } else if (state.liveTab === 'config') {
-    const mode = cfg.mode || 'group';
-    const fxMode = cfg.heartEffectMode === 'cycle' ? 'cycle' : 'all';
-    const selectedHeartFx = new Set(Array.isArray(cfg.heartEffects) ? cfg.heartEffects : ['snow', 'garland_sweep']);
-    const heartFxHtml = heartFxList().map(fx => {
-      const checked = selectedHeartFx.has(fx.id);
-      return `<label class="fx-opt${checked ? ' on' : ''}">
-        <input type="checkbox" data-heart-fx="${fx.id}"${checked ? ' checked' : ''}>
-        <div class="fx-opt-body">
-          <span class="fx-opt-title">${esc(fx.label)}</span>
-          <span class="fx-opt-hint">${esc(fx.hint)}</span>
-        </div>
-      </label>`;
-    }).join('');
-    const maxHint = isTree3d()
-      ? 'Đang dùng điểm bám 3D tự động dọc cành cây 3D (ẩn trên OBS). Đặt tối đa = 0 để không giới hạn.'
-      : `Đang có ${hangCount} nốt bám trên ảnh (ẩn trên OBS). Đặt tối đa = 0 để không giới hạn.`;
-    body = `
-      <div class="ws-grid-2">
+    const sub = state.configSubTab || 'hang';
+    subNav = `
+      <div class="cfg-subtabs">
+        <button class="${sub === 'hang' ? 'active' : ''}" data-csub="hang">${icon('sparkles')} Treo quà &amp; Điểm bám</button>
+        <button class="${sub === 'display' ? 'active' : ''}" data-csub="display">${icon('expand')} Kích thước &amp; Dây treo</button>
+        <button class="${sub === 'hearts' ? 'active' : ''}" data-csub="hearts">${icon('star')} Mốc Tim &amp; Quà xu</button>
+      </div>`;
+
+    if (sub === 'hang') {
+      const mode = cfg.mode || 'group';
+      const maxHint = isTree3d()
+        ? 'Đang dùng điểm bám 3D tự động dọc cành cây 3D (ẩn trên OBS). Đặt tối đa = 0 để không giới hạn.'
+        : `Đang có ${hangCount} nốt bám trên ảnh (ẩn trên OBS). Đặt tối đa = 0 để không giới hạn.`;
+      body = `
+        <div class="ws-grid-2">
+          <div class="ws-card">
+            <h3>${icon('sparkles')} Treo quà tự động</h3>
+            ${liveToggleHtml('enabled', 'Nhận sự kiện', cfg.enabled !== false)}
+            ${liveToggleHtml('auto', 'Tự treo quà lên cây', cfg.auto !== false)}
+            <div class="ws-muted">Cách gộp quà</div>
+            <select class="ws-select" data-live-str="mode">
+              <option value="group"${mode === 'group' ? ' selected' : ''}>Người tặng + loại quà</option>
+              <option value="user"${mode === 'user' ? ' selected' : ''}>Theo người tặng</option>
+              <option value="each"${mode === 'each' ? ' selected' : ''}>Mỗi lượt quà</option>
+            </select>
+            ${liveToggleHtml('names', 'Hiện tên người tặng', cfg.names !== false)}
+            ${liveToggleHtml('avatars', 'Hiện avatar', cfg.avatars !== false)}
+          </div>
+          <div class="ws-card">
+            <h3>${icon('grid')} Số lượng &amp; Điểm bám</h3>
+            ${liveNumHtml('max', 'Tối đa quà LIVE (0 = ∞)', cfg.max, 0, 100)}
+            ${liveNumHtml('userSlots', 'Quà / người', cfg.userSlots, 0, 5)}
+            ${liveNumHtml('minCoins', 'Giá trị tối thiểu', cfg.minCoins, 0, 1000000, 'xu')}
+            ${liveToggleHtml('showHangPoints', 'Hiện nốt bám trên xem trước', cfg.showHangPoints !== false)}
+            <div class="ws-muted">${maxHint}</div>
+            <button id="reset-hang-pts">${icon('refresh-cw')} ${isTree3d() ? 'Đặt lại điểm bám 3D' : 'Tự rải lại nốt bám'}</button>
+          </div>
+        </div>`;
+    } else if (sub === 'display') {
+      body = `
+        <div class="ws-grid-2">
+          <div class="ws-card">
+            <h3>${icon('expand')} Kích thước quà treo trên cây</h3>
+            ${liveRangeHtml('globalScale', 'Kích thước chung', cfg.globalScale ?? 100, 20, 300, '%')}
+            ${liveRangeHtml('maxGiftSize', 'Cỡ tối đa', cfg.maxGiftSize ?? 260, 40, 500, 'px')}
+            ${liveToggleHtml('tier', 'Tăng cỡ theo giá trị xu quà', cfg.tier !== false)}
+            <div class="ws-muted">Bạn cũng có thể bấm trực tiếp từng quà đang treo trên cây rồi kéo 4 góc hoặc thanh Kích thước để chỉnh riêng từng quà mà không tuột dây móc.</div>
+          </div>
+          <div class="ws-card">
+            <h3>${icon('magnet')} Dây treo mềm &amp; Đung đưa</h3>
+            ${liveRangeHtml('cord', 'Độ dài dây mềm', cfg.cord ?? 65, 0, 200, '%')}
+            ${liveToggleHtml('swing', 'Đung đưa mềm theo gió', cfg.swing !== false)}
+            ${liveRangeHtml('swingSpeed', 'Tốc độ lắc', cfg.swingSpeed ?? 100, 0, 300, '%', cfg.swing === false)}
+            ${liveRangeHtml('swingIntensity', 'Độ mềm & biên độ', cfg.swingIntensity ?? 100, 0, 200, '%', cfg.swing === false)}
+          </div>
+          <div class="ws-card ws-span-2">
+            <h3>${icon('refresh-cw')} Thời gian hiển thị &amp; Quà dưới sàn</h3>
+            <div class="ws-grid-2">
+              <div style="display:flex;flex-direction:column;gap:8px">
+                ${liveToggleHtml('decay', 'Thu nhỏ và hết hạn', cfg.decay === true)}
+                ${liveNumHtml('ttl', 'Hiển thị trong', cfg.ttl, 5, 3600, 'giây', cfg.decay !== true)}
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px">
+                ${liveToggleHtml('drop', 'Hạ xuống sàn sau 60 giây', cfg.drop === true)}
+                ${liveNumHtml('dropScale', 'Cỡ quà dưới sàn', cfg.dropScale, 20, 100, '%', cfg.drop !== true)}
+              </div>
+            </div>
+          </div>
+        </div>`;
+    } else {
+      const fxMode = cfg.heartEffectMode === 'cycle' ? 'cycle' : 'all';
+      const selectedHeartFx = new Set(Array.isArray(cfg.heartEffects) ? cfg.heartEffects : ['snow', 'garland_sweep']);
+      const heartFxHtml = heartFxList().map(fx => {
+        const checked = selectedHeartFx.has(fx.id);
+        return `<label class="fx-opt${checked ? ' on' : ''}">
+          <input type="checkbox" data-heart-fx="${fx.id}"${checked ? ' checked' : ''}>
+          <div class="fx-opt-body">
+            <span class="fx-opt-title">${esc(fx.label)}</span>
+            <span class="fx-opt-hint">${esc(fx.hint)}</span>
+          </div>
+        </label>`;
+      }).join('');
+      body = `
         <div class="ws-card">
-          <h3>${icon('sparkles')} Treo quà tự động</h3>
-          ${liveToggleHtml('enabled', 'Nhận sự kiện', cfg.enabled !== false)}
-          ${liveToggleHtml('auto', 'Tự treo quà', cfg.auto !== false)}
-          <div class="ws-muted">Cách gộp quà</div>
-          <select class="ws-select" data-live-str="mode">
-            <option value="group"${mode === 'group' ? ' selected' : ''}>Người tặng + loại quà</option>
-            <option value="user"${mode === 'user' ? ' selected' : ''}>Theo người tặng</option>
-            <option value="each"${mode === 'each' ? ' selected' : ''}>Mỗi lượt quà</option>
-          </select>
-          ${liveToggleHtml('names', 'Hiện tên người tặng', cfg.names !== false)}
-          ${liveToggleHtml('avatars', 'Hiện avatar', cfg.avatars !== false)}
-        </div>
-        <div class="ws-card">
-          <h3>${icon('grid')} Số lượng &amp; Điểm bám</h3>
-          ${liveNumHtml('max', 'Tối đa quà LIVE (0 = ∞)', cfg.max, 0, 100)}
-          ${liveNumHtml('userSlots', 'Quà / người', cfg.userSlots, 0, 5)}
-          ${liveNumHtml('minCoins', 'Giá trị tối thiểu', cfg.minCoins, 0, 1000000, 'xu')}
-          ${liveToggleHtml('showHangPoints', 'Hiện nốt bám trên xem trước', cfg.showHangPoints !== false)}
-          <div class="ws-muted">${maxHint}</div>
-          <button id="reset-hang-pts">${icon('refresh-cw')} ${isTree3d() ? 'Đặt lại điểm bám 3D' : 'Tự rải lại nốt bám'}</button>
-        </div>
-        <div class="ws-card ws-span-2">
           <div class="ws-row">
-            <h3>${icon('star')} Mốc tim &amp; Hiệu ứng (PRO)</h3>
+            <h3>${icon('star')} Mốc tim &amp; Hiệu ứng</h3>
             <button id="test-heart-fx" class="primary">${icon('wand-sparkles')} Thử hiệu ứng mốc tim</button>
           </div>
           <div class="ws-grid-2">
@@ -3028,145 +3873,137 @@ function renderLiveWorkspace(ws) {
                 <option value="all"${fxMode === 'all' ? ' selected' : ''}>Chạy tất cả hiệu ứng đã chọn cùng lúc</option>
                 <option value="cycle"${fxMode === 'cycle' ? ' selected' : ''}>Xoay vòng từng hiệu ứng qua mỗi mốc</option>
               </select>
-              <div class="ws-muted">Tự động chạy ngay khi đạt bội số mốc tim (không bắt buộc đặt Hũ sao) và đồng bộ trực tiếp sang OBS.</div>
+              <div class="ws-muted">Tự động chạy ngay khi đạt bội số mốc tim và đồng bộ trực tiếp sang OBS.</div>
             </div>
             <div class="fx-opt-list">${heartFxHtml}</div>
           </div>
         </div>
         <div class="ws-card">
-          <h3>${icon('expand')} Kích thước quà</h3>
-          ${liveNumHtml('globalScale', 'Kích thước chung', cfg.globalScale, 40, 200, '%')}
-          ${liveNumHtml('maxGiftSize', 'Cỡ tối đa', cfg.maxGiftSize, 60, 300, 'px')}
-          ${liveToggleHtml('tier', 'Tăng cỡ theo giá trị quà', cfg.tier !== false)}
-        </div>
-        <div class="ws-card">
-          <h3>${icon('refresh-cw')} Thời gian &amp; Quà dưới sàn</h3>
-          ${liveToggleHtml('decay', 'Thu nhỏ và hết hạn', cfg.decay === true)}
-          ${liveNumHtml('ttl', 'Hiển thị trong', cfg.ttl, 5, 3600, 'giây', cfg.decay !== true)}
-          ${liveToggleHtml('drop', 'Hạ xuống sàn sau 60 giây', cfg.drop === true)}
-          ${liveNumHtml('dropScale', 'Cỡ quà dưới sàn', cfg.dropScale, 20, 100, '%', cfg.drop !== true)}
-        </div>
-        <div class="ws-card">
-          <h3>${icon('magnet')} Dây treo &amp; Đung đưa</h3>
-          ${liveNumHtml('cord', 'Độ dài dây', cfg.cord, 0, 200, '%')}
-          ${liveToggleHtml('swing', 'Đung đưa quà trên cây', cfg.swing !== false)}
-          ${liveNumHtml('swingSpeed', 'Tốc độ', cfg.swingSpeed, 0, 300, '%', cfg.swing === false)}
-          ${liveNumHtml('swingIntensity', 'Biên độ', cfg.swingIntensity, 0, 200, '%', cfg.swing === false)}
-        </div>
-        <div class="ws-card">
-          <h3>${icon('sparkles')} Hiệu ứng quà tặng (xu)</h3>
-          ${liveToggleHtml('fx100', 'Bùng sao quà từ 100 xu', cfg.fx100 !== false)}
-          ${liveToggleHtml('fx1000', 'Bùng sao quà trên 1.000 xu', cfg.fx1000 !== false)}
-          <div class="ws-muted">Tự động bắn hiệu ứng sao lấp lánh 3,5 giây khi người xem tặng quà đạt ngưỡng xu.</div>
-        </div>
-      </div>`;
-  } else if (state.liveTab === 'lions') {
+          <h3>${icon('sparkles')} Hiệu ứng bùng sao theo giá trị xu quà</h3>
+          <div class="ws-grid-2">
+            ${liveToggleHtml('fx100', 'Bùng sao quà từ 100 xu', cfg.fx100 !== false)}
+            ${liveToggleHtml('fx1000', 'Bùng sao quà trên 1.000 xu', cfg.fx1000 !== false)}
+          </div>
+        </div>`;
+    }
+  } else if (ruleTab) {
     const rules = Array.isArray(cfg.lionRules) ? cfg.lionRules : [];
-    const lionsOnStage = (state.project.objects || []).filter(o => o.type === 'lion3d');
+    const rf = ruleFilter[state.liveTab];
+    const tabRules = [];
+    const counts = { all: 0 };
+    for (const [k] of RULE_EVENTS) counts[k] = 0;
+    rules.forEach((r, idx) => {
+      if ((r.action?.lionEnabled === false) !== isTree) return;
+      counts.all += 1;
+      const t = r.trigger?.type || 'gift_id';
+      if (counts[t] !== undefined) counts[t] += 1;
+      tabRules.push({ r, idx });
+    });
+
+    const giftsCatalog = Array.isArray(state.catalog?.gifts) ? state.catalog.gifts : [];
+    const giftById = new Map(giftsCatalog.map(g => [String(g.id), g]));
     const clips = getLionClipsList();
-    const giftsCatalog = (state.catalog?.gifts || []).slice(0, 120);
-    const clipOptions = sel => clips.map(c => `<option value="${c.id}"${c.id === sel ? ' selected' : ''}>${esc(c.label)}</option>`).join('');
-    const trigTypes = [
-      ['gift_coins', 'Mốc giá trị xu quà'],
-      ['gift_id', 'Đúng loại quà cụ thể'],
-      ['gift_combo', 'Mốc Combo quà'],
-      ['gift_any', 'Bất kỳ quà nào'],
-      ['heart_milestone', 'Đạt mốc Tim'],
-      ['follow', 'Người xem Follow kênh'],
-      ['share', 'Người xem Chia sẻ LIVE'],
-      ['chat_keyword', 'Từ khóa bình luận (Chat)'],
-    ];
-    const interruptTypes = [
-      ['higher_priority', 'Ưu tiên cao cắt ngang'],
-      ['queue', 'Xếp hàng chờ (tối đa 8)'],
-      ['immediate', 'Diễn ngay lập tức'],
-      ['drop_if_busy', 'Bỏ qua nếu Lân đang bận'],
-    ];
+    const lionsOnStage = (state.project.objects || []).filter(o => o.type === 'lion3d');
 
-    const rulesHtml = rules.length
-      ? rules.map((r, idx) => {
-          const trig = r.trigger || {};
-          const targ = r.target || {};
-          const act = r.action || {};
-          const pol = r.policy || {};
-          const cpOvr = act.coupletOverride || {};
-          const tType = trig.type || 'gift_coins';
-          const targMode = targ.mode || 'all';
-          const selLionIds = new Set((targ.lionIds || []).map(Number));
-          const giftIdsStr = Array.isArray(trig.giftIds) ? trig.giftIds.join(', ') : '';
-          let trigDetail = '';
-          if (tType === 'gift_id') {
-            const gOpts = giftsCatalog.map(g => `<option value="${esc(g.id)}">${esc(g.vi || g.name)} (${fmtNum(g.coins)} xu · #${esc(g.id)})</option>`).join('');
-            trigDetail = `<div class="rule-field"><span>ID / tên quà (ngăn bởi dấu phẩy)</span><input class="ws-input" style="width:100%" data-r-idx="${idx}" data-r-path="trigger.giftIds" value="${esc(giftIdsStr)}" placeholder="vd: 5655, Hoa Hồng"></div>
-              ${gOpts ? `<div class="rule-field"><span>Thêm nhanh từ danh sách quà</span><select class="ws-select" data-r-add-gift="${idx}"><option value="">+ Chọn quà để thêm…</option>${gOpts}</select></div>` : ''}`;
-          } else if (tType === 'gift_coins') {
-            trigDetail = `<div class="rule-field"><span>Xu tối thiểu</span><input class="ws-input" type="number" min="0" data-r-idx="${idx}" data-r-path="trigger.minCoins" value="${num(trig.minCoins, 1)}"></div>
-              <div class="rule-field"><span>Xu tối đa (0 = không giới hạn)</span><input class="ws-input" type="number" min="0" data-r-idx="${idx}" data-r-path="trigger.maxCoins" value="${num(trig.maxCoins, 0)}"></div>`;
-          } else if (tType === 'gift_combo') {
-            trigDetail = `<div class="rule-field"><span>Combo tối thiểu (≥)</span><input class="ws-input" type="number" min="1" data-r-idx="${idx}" data-r-path="trigger.minCombo" value="${num(trig.minCombo, 5)}"></div>`;
-          } else if (tType === 'chat_keyword') {
-            trigDetail = `<div class="rule-field"><span>Từ khóa trong bình luận</span><input class="ws-input" style="width:100%" data-r-idx="${idx}" data-r-path="trigger.keyword" value="${esc(trig.keyword || '')}" placeholder="vd: múa lân, chúc tết"></div>`;
-          }
-          const specificPick = targMode === 'specific'
-            ? `<div class="rule-lions-pick">${
-                lionsOnStage.length
-                  ? lionsOnStage.map(l => `<label><input type="checkbox" data-r-lion="${idx}" value="${l.id}"${selLionIds.has(l.id) ? ' checked' : ''}>${esc(l.name || 'Lân #' + l.id)}</label>`).join('')
-                  : '<span class="rule-hint">Chưa có Con Lân 3D nào trên sân khấu — hãy thêm từ tab Thư viện → Lân 3D.</span>'
-              }</div>`
-            : '';
+    const summarizeTrigger = (r) => {
+      const trig = r.trigger || {};
+      const t = trig.type || 'gift_id';
+      if (t === 'gift_id') {
+        const ids = Array.isArray(trig.giftIds) ? trig.giftIds.map(String).filter(Boolean) : [];
+        if (!ids.length) return 'Chưa chọn quà';
+        const names = ids.slice(0, 2).map(id => {
+          const g = giftById.get(id);
+          return g ? (g.vi || g.name) : '#' + id;
+        });
+        return `${ids.length} quà · ${names.join(', ')}${ids.length > 2 ? '…' : ''}`;
+      }
+      if (t === 'gift_coins') {
+        const lo = num(trig.minCoins, 0), hi = num(trig.maxCoins, 0);
+        return hi > 0 ? `${fmtNum(lo)} – ${fmtNum(hi)} xu` : `≥ ${fmtNum(lo)} xu`;
+      }
+      if (t === 'gift_combo') return `Combo ≥ ×${num(trig.minCombo, 5)}`;
+      if (t === 'member_join') {
+        const n = num(trig.everyN, 1);
+        const f = (trig.memberFilter || '').trim();
+        return (n > 1 ? `Mỗi ${n} lượt vào` : 'Mỗi người vào') + (f ? ` · ${f}` : '');
+      }
+      if (t === 'chat_keyword') return trig.keyword ? `“${trig.keyword}”` : 'Chưa đặt từ khóa';
+      if (t === 'heart_milestone') return `Mốc ${fmtNum(cfg.heartMilestone || 10000)} tim`;
+      return RULE_EVENTS.find(([k]) => k === t)?.[1] || t;
+    };
 
-          return `<div class="rule-card">
-            <div class="rule-head">
-              <label class="switch" style="gap:6px"><input type="checkbox" data-r-idx="${idx}" data-r-path="enabled"${r.enabled !== false ? ' checked' : ''}><span class="track"></span></label>
-              <input class="rule-name" type="text" data-r-idx="${idx}" data-r-path="name" value="${esc(r.name || 'Quy tắc mới')}" placeholder="Tên quy tắc…">
-              <span class="ws-muted">Ưu tiên:</span>
-              <input class="ws-input" style="width:62px" type="number" min="1" max="100" data-r-idx="${idx}" data-r-path="priority" value="${num(r.priority, 50)}">
-              <button type="button" class="primary" data-r-test="${esc(r.id)}">${icon('wand-sparkles')} Thử ngay</button>
-              <button type="button" class="btn-danger" data-r-del="${idx}" title="Xóa quy tắc">${icon('trash-2')}</button>
-            </div>
-            <div class="rule-grid">
-              <div class="rule-field"><span>Loại sự kiện TikTok</span><select class="ws-select" data-r-idx="${idx}" data-r-path="trigger.type">${trigTypes.map(([k, l]) => `<option value="${k}"${k === tType ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-              ${trigDetail}
-              <div class="rule-field"><span>Con Lân thực hiện</span><select class="ws-select" data-r-idx="${idx}" data-r-path="target.mode">
-                <option value="all"${targMode === 'all' ? ' selected' : ''}>Tất cả Lân đang hiện</option>
-                <option value="round_robin"${targMode === 'round_robin' ? ' selected' : ''}>Luân phiên từng Con Lân</option>
-                <option value="specific"${targMode === 'specific' ? ' selected' : ''}>Chọn Con Lân cụ thể</option>
-              </select></div>
-              <div class="rule-field"><span>Động tác / Bài múa</span><select class="ws-select" data-r-idx="${idx}" data-r-path="action.clip">${clipOptions(num(act.clip, 25))}</select></div>
-              <div class="rule-field"><span>Số lần diễn (1–5)</span><input class="ws-input" type="number" min="1" max="5" data-r-idx="${idx}" data-r-path="action.repeat" value="${num(act.repeat, 1)}"></div>
-              <div class="rule-field"><span>Khi Lân đang bận</span><select class="ws-select" data-r-idx="${idx}" data-r-path="policy.interrupt">${interruptTypes.map(([k, l]) => `<option value="${k}"${k === (pol.interrupt || 'higher_priority') ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
-              <div class="rule-field"><span>Hồi chiêu (giây)</span><input class="ws-input" type="number" min="0" max="120" data-r-idx="${idx}" data-r-path="policy.cooldownSec" value="${Math.round(num(pol.cooldownMs, 2000) / 1000)}"></div>
-            </div>
-            ${specificPick}
-            <div class="rule-couplet-box">
-              <label class="switch"><span>Ghi đè câu đối động khi kích hoạt sự kiện này</span><input type="checkbox" data-r-idx="${idx}" data-r-path="action.coupletOverride.enabled"${cpOvr.enabled ? ' checked' : ''}><span class="track"></span></label>
-              ${cpOvr.enabled ? `<div class="rule-grid">
-                <div class="rule-field"><span>Vế thứ nhất</span><textarea class="prop-textarea" rows="2" maxlength="88" data-r-idx="${idx}" data-r-path="action.coupletOverride.line1">${esc(cpOvr.line1 || 'CẢM ƠN\n{sender}')}</textarea></div>
-                <div class="rule-field"><span>Vế thứ hai (tùy chọn)</span><textarea class="prop-textarea" rows="2" maxlength="88" data-r-idx="${idx}" data-r-path="action.coupletOverride.line2">${esc(cpOvr.line2 || '')}</textarea></div>
-                <div class="rule-field"><span>Giữ câu đối (giây)</span><input class="ws-input" type="number" min="1" max="15" step="0.5" data-r-idx="${idx}" data-r-path="action.coupletOverride.holdSeconds" value="${num(cpOvr.holdSeconds, 5)}"></div>
-              </div>
-              <div class="rule-hint">Biến tự động: <b>{sender}</b> (người tặng), <b>{gift}</b> (tên quà), <b>{qty}</b> (số lượng), <b>{coins}</b> (số xu), <b>{hearts}</b> (tổng tim).</div>` : ''}
+    const summarizeAction = (r) => {
+      const act = r.action || {};
+      if (isTree) {
+        const set = new Set(Array.isArray(act.treeActions) ? act.treeActions : []);
+        const names = TREE_3D_EVENT_ACTIONS.filter(([k]) => set.has(k)).map(([, l]) => l);
+        return names.length ? `${names.join(' + ')} (${num(act.treeDurationSec, 8)}s)` : 'Chưa chọn hiệu ứng';
+      }
+      const clipLabel = clips.find(c => c.id === num(act.clip, 25))?.label || 'Múa Lân';
+      const cpOn = act.coupletOverride?.enabled ? ' + Câu đối' : '';
+      return `${clipLabel}${cpOn}`;
+    };
+
+    const q = normText(rf.q || '').trim();
+    const filtered = tabRules.filter(({ r }) => {
+      if (rf.event !== 'all' && (r.trigger?.type || 'gift_id') !== rf.event) return false;
+      if (rf.status === 'on' && r.enabled === false) return false;
+      if (rf.status === 'off' && r.enabled !== false) return false;
+      if (q) {
+        const hay = normText(`${r.name || ''} ${summarizeTrigger(r)} ${summarizeAction(r)}`);
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const pillsHtml = [
+      `<button type="button" class="rules-pill${rf.event === 'all' ? ' active' : ''}" data-rf-ev="all">Tất cả<span>${counts.all}</span></button>`,
+      ...RULE_EVENTS.map(([k, l]) => `<button type="button" class="rules-pill${rf.event === k ? ' active' : ''}" data-rf-ev="${k}">${l}<span>${counts[k]}</span></button>`),
+    ].join('');
+
+    const rowsHtml = filtered.length
+      ? `<div class="rule-row rule-row-head"><span>Bật</span><span>Tên luật</span><span>Kích hoạt</span><span>Hành động 3D</span><span style="text-align:center">Ưu tiên</span><span style="text-align:right">Thao tác</span></div>` +
+        filtered.map(({ r, idx }) => {
+          const evName = RULE_EVENTS.find(([k]) => k === (r.trigger?.type || 'gift_id'))?.[1] || 'Sự kiện';
+          return `<div class="rule-row${r.enabled === false ? ' disabled' : ''}">
+            <label class="switch"><input type="checkbox" data-r-toggle="${idx}"${r.enabled !== false ? ' checked' : ''}><span class="track"></span></label>
+            <div class="rule-cell-title"><b>${esc(r.name || evName)}</b><small>${esc(evName)} · chờ ${Math.round(num(r.policy?.cooldownMs, 2000) / 1000)}s</small></div>
+            <div><span class="rule-tag ev" title="${esc(summarizeTrigger(r))}">${esc(summarizeTrigger(r))}</span></div>
+            <div><span class="rule-tag act" title="${esc(summarizeAction(r))}">${esc(summarizeAction(r))}</span></div>
+            <div class="rule-prio">${num(r.priority, 50)}</div>
+            <div class="rule-actions">
+              <button type="button" data-r-test="${esc(r.id)}" title="Chạy thử luật này">${icon('wand-sparkles')} Thử</button>
+              <button type="button" class="primary" data-r-edit="${idx}" title="Chỉnh sửa chi tiết">Sửa</button>
+              <button type="button" class="icon-only" data-r-dup="${idx}" title="Nhân bản">${icon('copy')}</button>
+              <button type="button" class="icon-only btn-danger" data-r-del="${idx}" title="Xóa">${icon('trash-2')}</button>
             </div>
           </div>`;
         }).join('')
-      : `<div class="ws-muted" style="padding:10px 0">Chưa có quy tắc nào. Bấm <b>“Tạo 4 quy tắc mẫu Tết”</b> để thiết lập nhanh theo từng mức quà &amp; mốc tim, hoặc bấm <b>“Thêm quy tắc”</b> để tự cấu hình.</div>`;
+      : `<div class="rules-empty">${icon(isTree ? 'trees' : 'crown')}<b>Chưa có luật nào khớp bộ lọc</b><span>Nhấn “+ Thêm luật” để tạo mới (hỗ trợ đầy đủ chọn quà TikTok, xu, combo, vào phòng, tim, follow, share, chat).</span></div>`;
 
-    body = `
-      <div class="ws-card">
-        <div class="ws-row">
-          <div>
-            <h3>${icon('sparkles')} Kết nối Sự kiện LIVE → Múa Lân 3D</h3>
-            <div class="ws-muted">Hiện có <b>${lionsOnStage.length}</b> Con Lân 3D trên sân khấu (hỗ trợ tối đa 6 con chạy đồng thời, đồng bộ 100% sang OBS).</div>
-          </div>
-          <div class="ws-row-wrap">
-            <button id="lr-add" class="primary">${icon('plus')} Thêm quy tắc</button>
-            <button id="lr-preset">${icon('wand-sparkles')} Tạo 4 quy tắc mẫu Tết</button>
-            <button id="lr-clear-q">${icon('refresh-cw')} Dọn hàng đợi</button>
-          </div>
-        </div>
-        ${lionsOnStage.length === 0 ? '<div class="tt-err">Chưa có Con Lân 3D nào trên sân khấu. Hãy vào mục <b>Trang trí → Thư viện → Lân 3D</b> để thêm 1 hoặc nhiều Con Lân trước.</div>' : ''}
+    const status = isTree
+      ? (isTree3d() ? `Cây hiện tại: ${treeName()} · Kho quà: ${fmtNum(giftsCatalog.length)}` : 'Chưa chọn Cây 3D (mở Trang trí → Cây 3D)')
+      : `Lân 3D trên sân khấu: ${lionsOnStage.filter(l => !l.hidden).length}/6 · Kho quà: ${fmtNum(giftsCatalog.length)}`;
+
+    body = `<div class="rules-shell">
+      <div class="rules-top">
+        <div class="rules-search"><i style="display:flex">${icon('search')}</i><input id="rf-search" type="search" value="${esc(rf.q)}" placeholder="Tìm luật theo tên, quà TikTok hoặc hiệu ứng…"></div>
+        <select id="rf-status" class="ws-select" style="width:128px">
+          <option value="all"${rf.status === 'all' ? ' selected' : ''}>Mọi trạng thái</option>
+          <option value="on"${rf.status === 'on' ? ' selected' : ''}>Đang bật</option>
+          <option value="off"${rf.status === 'off' ? ' selected' : ''}>Đang tắt</option>
+        </select>
+        <button type="button" id="lr-add" class="primary">${icon('plus')} Thêm luật</button>
+        <button type="button" id="lr-preset">${icon('wand-sparkles')} Luật mẫu</button>
+        <button type="button" id="lr-clear-q">${isTree ? 'Dừng hiệu ứng' : 'Dừng múa'}</button>
       </div>
-      ${rulesHtml}`;
+      <div class="rules-pills">${pillsHtml}</div>
+      <div class="rules-table-wrap">${rowsHtml}</div>
+      <div class="rules-foot">
+        <span>${esc(status)}</span>
+        <button type="button" id="sync-tt-gifts-2">${icon('refresh-cw')} Tải mới quà TikTok</button>
+      </div>
+    </div>`;
   } else {
     const rows = cfg.history || [];
     const totalRecv = Object.values(tt.counts || {}).reduce((a, b) => a + b, 0);
@@ -3182,9 +4019,8 @@ function renderLiveWorkspace(ws) {
       </div>
       <div class="ws-card">
         <details>
-          <summary>Chẩn đoán dịch vụ TikTok LIVE · zerodytrash v${esc(engineVer)} (Xử lý: ${tt.accepted} · Bỏ trùng: ${tt.ignored} · Quá tải: ${tt.dropped})</summary>
-          <div class="ws-muted" style="margin:6px 0">Kênh: @${esc(tt.username || '—')} · Room: ${esc(tt.roomId || '—')} · Sự kiện nhận: ${totalRecv}</div>
-          <div class="lps-code">${esc(JSON.stringify({ connected: tt.connected, status: tt.status, counts: tt.counts, recent: (tt.recent || []).slice(0, 8) }, null, 2))}</div>
+          <summary>Thống kê kết nối LIVE (Đã xử lý: ${tt.accepted} · Bỏ trùng: ${tt.ignored} · Quá tải: ${tt.dropped})</summary>
+          <div class="ws-muted" style="margin:6px 0">Kênh: @${esc(tt.username || '—')} · Phòng: ${esc(tt.roomId || '—')} · Tổng sự kiện: ${totalRecv} (Vào phòng: ${num(tt.counts?.['tiktok.member'], 0)})</div>
         </details>
       </div>`;
   }
@@ -3195,18 +4031,30 @@ function renderLiveWorkspace(ws) {
         <h2>${icon('radio')} Sự kiện LIVE</h2>
         <span class="ws-sub">${esc(spec.labels.liveSubtitle)}</span>
       </div>
+      <button type="button" id="toggle-sub-preview" title="Ẩn/hiện khung xem trước để mở rộng toàn màn hình cài đặt">${icon('eye')} ${state.hideSubPreview ? 'Hiện xem trước' : 'Ẩn xem trước'}</button>
       <span class="ws-badge ${badgeCls}">${badgeText}</span>
     </div>
     <div class="ws-tabs">
       <button class="${state.liveTab === 'overview' ? 'active' : ''}" data-ltab="overview">${icon('grid')} Tổng quan</button>
       <button class="${state.liveTab === 'config' ? 'active' : ''}" data-ltab="config">${icon('sliders-horizontal')} Cấu hình</button>
-      <button class="${state.liveTab === 'lions' ? 'active' : ''}" data-ltab="lions">${icon('sparkles')} Quy tắc Múa Lân</button>
+      <button class="${isTree ? 'active' : ''}" data-ltab="trees">${icon('trees')} Cây 3D</button>
+      <button class="${state.liveTab === 'lions' ? 'active' : ''}" data-ltab="lions">${icon('crown')} Lân múa</button>
       <button class="${state.liveTab === 'history' ? 'active' : ''}" data-ltab="history">${icon('layers')} Lịch sử</button>
     </div>
-    <div class="ws-scroll">${body}</div>`;
+    ${subNav}
+    ${ruleTab ? body : `<div class="ws-scroll">${body}</div>`}`;
 
+  ws.querySelector('#toggle-sub-preview')?.addEventListener('click', () => {
+    state.hideSubPreview = !state.hideSubPreview;
+    updateVaultGate();
+    renderWorkspaceIfChanged(true);
+    requestAnimationFrame(() => layoutBoard());
+  });
   ws.querySelectorAll('[data-ltab]').forEach(btn => {
     btn.onclick = () => { state.liveTab = btn.dataset.ltab; renderWorkspaceIfChanged(true); };
+  });
+  ws.querySelectorAll('[data-csub]').forEach(btn => {
+    btn.onclick = () => { state.liveTab = 'config'; state.configSubTab = btn.dataset.csub; renderWorkspaceIfChanged(true); };
   });
 
   const userInput = ws.querySelector('#tt-username');
@@ -3251,7 +4099,7 @@ function renderLiveWorkspace(ws) {
       draftTtApiKey = '';
       const username = (userInput?.value ?? tt.username ?? '').trim().replace(/^@+/, '');
       if (username) runCmd('tiktokConnect', { username, clearApiKey: true });
-      else toast('Nhập @username rồi nhấn Kết nối để áp dụng xóa API Key.');
+      else toast('Nhập @username rồi nhấn Kết nối để áp dụng xóa mã kết nối.');
     };
   }
   const clrSessBtn = ws.querySelector('#tt-clear-session');
@@ -3260,7 +4108,7 @@ function renderLiveWorkspace(ws) {
       draftTtSessionId = '';
       const username = (userInput?.value ?? tt.username ?? '').trim().replace(/^@+/, '');
       if (username) runCmd('tiktokConnect', { username, clearSession: true });
-      else toast('Nhập @username rồi nhấn Kết nối để áp dụng xóa Cookie.');
+      else toast('Nhập @username rồi nhấn Kết nối để áp dụng xóa phiên.');
     };
   }
   ws.querySelectorAll('[data-tt-pick]').forEach(btn => {
@@ -3271,13 +4119,45 @@ function renderLiveWorkspace(ws) {
     };
   });
 
+  ws.querySelector('#sync-tt-gifts')?.addEventListener('click', () => runCmd('refreshTikTokGifts'));
+  ws.querySelector('#sync-tt-gifts-2')?.addEventListener('click', () => runCmd('refreshTikTokGifts'));
+
   ws.querySelectorAll('[data-live-bool]').forEach(inp => {
     inp.onchange = () => runCmd('patchLive', { fields: { [inp.dataset.liveBool]: inp.checked } });
+  });
+  ws.querySelectorAll('[data-live-range]').forEach(rng => {
+    const key = rng.dataset.liveRange;
+    const min = Number(rng.min), max = Number(rng.max);
+    const numInp = rng.closest('.ws-range-row')?.querySelector('[data-live-num]');
+    let lastSent = 0;
+    const apply = (v, final) => {
+      const val = clamp(Math.round(Number(v) || min), min, max);
+      rng.value = val;
+      if (numInp) numInp.value = val;
+      rng.style.setProperty('--v', (100 * (val - min) / Math.max(1, max - min)) + '%');
+      state.project.live = state.project.live || {};
+      state.project.live[key] = val;
+      sliderBusy = !final;
+      renderSceneFrame(performance.now());
+      const now = performance.now();
+      if (final || now - lastSent >= 45) {
+        lastSent = now;
+        call('patchLive', { checkpoint: final, fields: { [key]: val } }).catch(() => {});
+      }
+      if (final && deferredPush) { const nxt = deferredPush; deferredPush = null; applySnapshot(nxt); }
+    };
+    rng.oninput = () => apply(rng.value, false);
+    rng.onchange = () => apply(rng.value, true);
   });
   ws.querySelectorAll('[data-live-num]').forEach(inp => {
     inp.onchange = () => {
       const val = clamp(Math.round(Number(inp.value) || 0), Number(inp.min), Number(inp.max));
       inp.value = val;
+      const rng = inp.closest('.ws-range-row')?.querySelector('[data-live-range]');
+      if (rng) {
+        rng.value = val;
+        rng.style.setProperty('--v', (100 * (val - Number(rng.min)) / Math.max(1, Number(rng.max) - Number(rng.min))) + '%');
+      }
       runCmd('patchLive', { fields: { [inp.dataset.liveNum]: val } });
     };
   });
@@ -3314,93 +4194,107 @@ function renderLiveWorkspace(ws) {
     }
   };
 
-  // Lion Dance LIVE Rules handlers
+  if (!ruleTab) return;
+  const rf = ruleFilter[state.liveTab];
   const cloneRules = () => JSON.parse(JSON.stringify(Array.isArray(state.project.live?.lionRules) ? state.project.live.lionRules : []));
   const saveRules = (nextRules) => runCmd('saveLionRules', { rules: nextRules });
 
-  const lrAdd = ws.querySelector('#lr-add');
-  if (lrAdd) {
-    lrAdd.onclick = () => {
-      const next = cloneRules();
-      next.push({
-        id: 'rule-' + Date.now(),
-        enabled: true,
-        name: `Quy tắc Múa Lân #${next.length + 1}`,
-        priority: 50,
-        trigger: { type: 'gift_coins', giftIds: [], minCoins: 100, maxCoins: 0, minCombo: 5, keyword: '' },
-        target: { mode: 'all', lionIds: [] },
-        action: { clip: 31, repeat: 1, speedOverride: null, coupletOverride: { enabled: false, line1: 'CẢM ƠN\n{sender}', line2: '', holdSeconds: 4.5 } },
-        policy: { interrupt: 'higher_priority', cooldownMs: 3000, returnToIdle: true },
-      });
-      saveRules(next);
+  const rfSearch = ws.querySelector('#rf-search');
+  if (rfSearch) {
+    rfSearch.oninput = e => {
+      rf.q = e.target.value;
+      const pos = e.target.selectionStart;
+      renderLiveWorkspace(ws);
+      const nextInp = ws.querySelector('#rf-search');
+      if (nextInp) { nextInp.focus(); nextInp.setSelectionRange(pos, pos); }
     };
   }
-  const lrPreset = ws.querySelector('#lr-preset');
-  if (lrPreset) lrPreset.onclick = () => runCmd('applyTetLionRulePresets');
-  const lrClearQ = ws.querySelector('#lr-clear-q');
-  if (lrClearQ) lrClearQ.onclick = () => runCmd('clearLionQueue');
+  const rfStatus = ws.querySelector('#rf-status');
+  if (rfStatus) rfStatus.onchange = e => { rf.status = e.target.value; renderLiveWorkspace(ws); };
+  ws.querySelectorAll('[data-rf-ev]').forEach(btn => {
+    btn.onclick = () => { rf.event = btn.dataset.rfEv; renderLiveWorkspace(ws); };
+  });
 
+  ws.querySelector('#lr-add')?.addEventListener('click', () => {
+    const defEv = rf.event !== 'all' ? rf.event : 'gift_id';
+    const evLabel = RULE_EVENTS.find(([k]) => k === defEv)?.[1] || 'Sự kiện';
+    const fresh = {
+      id: 'rule-' + Date.now(),
+      enabled: true,
+      name: `${evLabel} · ${isTree ? 'Cây 3D' : 'Lân 3D'}`,
+      priority: 50,
+      trigger: { type: defEv, giftIds: [], minCoins: 100, maxCoins: 0, minCombo: 5, everyN: 1, memberFilter: '', keyword: '' },
+      target: { mode: 'all', lionIds: [] },
+      action: {
+        lionEnabled: !isTree,
+        clip: defEv === 'member_join' ? 2 : 10,
+        repeat: 1,
+        speedOverride: null,
+        treeActions: isTree ? ['bloom'] : [],
+        treeDurationSec: 8,
+        windStrength: 2.0,
+        petalDensity: 60,
+        coupletOverride: { enabled: defEv === 'member_join', line1: defEv === 'member_join' ? 'CHÀO MỪNG\n{sender}' : 'CẢM ƠN\n{sender}', line2: '', holdSeconds: 4.5 },
+      },
+      policy: { interrupt: 'higher_priority', cooldownMs: defEv === 'member_join' ? 6000 : 3000, returnToIdle: true },
+    };
+    openRuleModal(fresh, isTree, async (savedRule, andTest) => {
+      const next = cloneRules();
+      next.unshift(savedRule);
+      await saveRules(next);
+      if (andTest) runCmd('testLionRule', { ruleId: savedRule.id, target: state.liveTab });
+    });
+  });
+  ws.querySelector('#lr-preset')?.addEventListener('click', () => runCmd('applyTetLionRulePresets', { target: state.liveTab, event: rf.event === 'all' ? 'gift_coins' : rf.event }));
+  ws.querySelector('#lr-clear-q')?.addEventListener('click', () => runCmd('clearLionQueue', { target: state.liveTab }));
+
+  ws.querySelectorAll('[data-r-toggle]').forEach(chk => {
+    chk.onchange = () => {
+      const next = cloneRules();
+      const r = next[Number(chk.dataset.rToggle)];
+      if (!r) return;
+      r.enabled = chk.checked;
+      saveRules(next);
+    };
+  });
   ws.querySelectorAll('[data-r-test]').forEach(btn => {
-    btn.onclick = () => runCmd('testLionRule', { ruleId: btn.dataset.rTest });
+    btn.onclick = () => runCmd('testLionRule', { ruleId: btn.dataset.rTest, target: state.liveTab });
+  });
+  ws.querySelectorAll('[data-r-edit]').forEach(btn => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.rEdit);
+      const cur = (state.project.live?.lionRules || [])[idx];
+      if (!cur) return;
+      openRuleModal(cur, isTree, async (savedRule, andTest) => {
+        const next = cloneRules();
+        const pos = next.findIndex(x => x.id === cur.id);
+        if (pos >= 0) next[pos] = savedRule;
+        else next.unshift(savedRule);
+        await saveRules(next);
+        if (andTest) runCmd('testLionRule', { ruleId: savedRule.id, target: state.liveTab });
+      });
+    };
+  });
+  ws.querySelectorAll('[data-r-dup]').forEach(btn => {
+    btn.onclick = () => {
+      const next = cloneRules();
+      const src = next[Number(btn.dataset.rDup)];
+      if (!src) return;
+      const copy = JSON.parse(JSON.stringify(src));
+      copy.id = 'rule-' + Date.now();
+      copy.name = (copy.name || 'Luật') + ' (Bản sao)';
+      next.splice(Number(btn.dataset.rDup) + 1, 0, copy);
+      saveRules(next);
+    };
   });
   ws.querySelectorAll('[data-r-del]').forEach(btn => {
     btn.onclick = () => {
       const next = cloneRules();
-      next.splice(Number(btn.dataset.rDel), 1);
-      saveRules(next);
-    };
-  });
-  ws.querySelectorAll('[data-r-add-gift]').forEach(sel => {
-    sel.onchange = () => {
-      const gid = sel.value;
-      if (!gid) return;
-      const next = cloneRules();
-      const r = next[Number(sel.dataset.rAddGift)];
-      if (!r) return;
-      r.trigger = r.trigger || {};
-      const arr = Array.isArray(r.trigger.giftIds) ? r.trigger.giftIds : [];
-      if (!arr.includes(gid)) arr.push(gid);
-      r.trigger.giftIds = arr;
-      saveRules(next);
-    };
-  });
-  ws.querySelectorAll('[data-r-lion]').forEach(chk => {
-    chk.onchange = () => {
-      const idx = Number(chk.dataset.rLion);
-      const next = cloneRules();
-      const r = next[idx];
-      if (!r) return;
-      const checked = [...ws.querySelectorAll(`[data-r-lion="${idx}"]:checked`)].map(el => Number(el.value));
-      r.target = { ...(r.target || {}), mode: 'specific', lionIds: checked };
-      saveRules(next);
-    };
-  });
-  ws.querySelectorAll('[data-r-path]').forEach(el => {
-    el.onchange = () => {
-      const idx = Number(el.dataset.rIdx);
-      const pathStr = el.dataset.rPath;
-      const next = cloneRules();
-      const r = next[idx];
-      if (!r) return;
-      if (pathStr === 'policy.cooldownSec') {
-        r.policy = r.policy || {};
-        r.policy.cooldownMs = Math.max(0, Math.round(Number(el.value) || 0)) * 1000;
-      } else if (pathStr === 'trigger.giftIds') {
-        r.trigger = r.trigger || {};
-        r.trigger.giftIds = String(el.value || '').split(',').map(s => s.trim()).filter(Boolean);
-      } else {
-        const segs = pathStr.split('.');
-        let cur = r;
-        for (let k = 0; k < segs.length - 1; k++) {
-          if (!cur[segs[k]] || typeof cur[segs[k]] !== 'object') cur[segs[k]] = {};
-          cur = cur[segs[k]];
-        }
-        const leaf = segs[segs.length - 1];
-        if (el.type === 'checkbox') cur[leaf] = el.checked;
-        else if (el.type === 'number' || leaf === 'clip' || leaf === 'repeat') cur[leaf] = Number(el.value) || 0;
-        else cur[leaf] = el.value;
-      }
-      saveRules(next);
+      const removed = next[Number(btn.dataset.rDel)];
+      if (!removed) return;
+      modal('Xóa luật', `Xóa “${removed.name}” khỏi ${isTree ? 'Cây 3D' : 'Lân múa'}?`, {
+        'Xóa luật': () => saveRules(cloneRules().filter(r => r.id !== removed.id)),
+      });
     };
   });
 }
@@ -3425,7 +4319,7 @@ function renderObsWorkspace(ws) {
           return `<button class="scene-btn ${sel ? 'active' : ''}" data-scene-idx="${idx}">${sel ? icon('check') : icon('layers')} ${esc(sc.name)}</button>`;
         }).join('')
       : '<div class="ws-muted">Bộ Scene hiện tại chưa có Scene nào.</div>')
-    : `<div class="ws-muted">Trong OBS Studio: <b>Công cụ → Cài đặt máy chủ WebSocket → Bật máy chủ</b>.<br>App tự đọc cổng (mặc định 4455) &amp; mật khẩu từ cấu hình OBS trên máy này và tự kết nối lại mỗi 2 giây.</div>`;
+    : `<div class="ws-muted">Mở OBS Studio, vào <b>Công cụ</b> và bật máy chủ điều khiển từ xa. Ứng dụng sẽ tự kết nối lại sau mỗi 2 giây.</div>`;
 
   ws.innerHTML = `
     <div class="ws-head">
@@ -3438,11 +4332,11 @@ function renderObsWorkspace(ws) {
     <div class="ws-scroll">
       <div class="ws-card">
         <div class="ws-row">
-          <div><b>${esc(o.message)}</b></div>
+          <div><b>${esc(displayMessage(o.message, 'Hãy mở OBS và bật điều khiển từ xa.'))}</b></div>
           <button id="obs-refresh">${icon('refresh-cw')} Tải lại</button>
         </div>
         <div class="ws-muted">${o.selected ? `Scene đã lưu: <b style="color:#e0c9ff">${esc(o.selected.name)}</b>` : 'Chưa chọn Scene đích.'}</div>
-        <div class="ws-muted" style="color:${o.sourceReady ? '#89f3c2' : '#bcb8d5'}">${esc(o.sourceStatus)}</div>
+        <div class="ws-muted" style="color:${o.sourceReady ? '#89f3c2' : '#bcb8d5'}">${esc(displayMessage(o.sourceStatus, 'Kiểm tra nguồn trong OBS.'))}</div>
         <div class="ws-row-wrap" style="margin-top:4px">
           <button id="obs-publish" class="primary"${o.selectedAvailable && o.hasOutput ? '' : ' disabled'}>${icon('radio')} Đưa Source vào OBS / đặt lại khung</button>
           <button id="export-png">${icon('download')} Xuất PNG (1080×1920)</button>
@@ -3586,17 +4480,12 @@ function renderAll() {
 }
 
 // --- Wire UI Controls ---
+byId('pro-badge')?.addEventListener('click', () => showLicenseModal());
 byId('update-btn').onclick = () => {
   showUpdateModal();
   if (state.update?.state === 'idle' || state.update?.state === 'upToDate' || state.update?.state === 'error') {
     runCmd('updateCheck');
   }
-};
-byId('tet-palette').onchange = e => {
-  const val = e.target.value;
-  state.tetPalette = (val === '1' || val === '2') ? val : '0';
-  saveTetPalette(state.tetPalette);
-  applySeasonTheme();
 };
 byId('project').onclick = () => {
   modal('Tên dự án', '', {
@@ -3668,7 +4557,10 @@ byId('jar').onclick = () => runCmd('addObject', {
 });
 byId('gift-sort').onchange = e => { state.giftSort = Number(e.target.value); state.assetPage = 0; renderLibrary(); };
 byId('replace-gift').onchange = e => { state.replaceGift = e.target.checked; };
-byId('refresh-vault').onclick = () => runCmd('vaultRefresh');
+byId('refresh-vault').onclick = () => {
+  if (state.palette === 'gifts') runCmd('refreshTikTokGifts');
+  else runCmd('vaultRefresh');
+};
 
 // Stage toolbar
 function fitStage() { state.zoom = 1; state.pan = [0, 0]; layoutBoard(); }
@@ -3709,7 +4601,7 @@ byId('del').onclick = () => { const o = selectedObject(); if (o && !o.locked) ru
 
 // Keyboard shortcuts
 window.addEventListener('keydown', e => {
-  if (byId('modal').open || byId('update-modal')?.open || e.target.matches('input, select, textarea')) return;
+  if (byId('modal').open || byId('rule-modal')?.open || byId('gift-picker-modal')?.open || byId('license-modal')?.open || byId('update-modal')?.open || e.target.matches('input, select, textarea')) return;
   if (e.ctrlKey || e.metaKey) {
     const k = e.key.toLowerCase();
     if (k === 'z') { e.preventDefault(); runCmd(e.shiftKey ? 'redo' : 'undo'); return; }
@@ -3740,8 +4632,8 @@ window.addEventListener('keydown', e => {
         const obj = selectedObject();
         if (obj && !obj.locked) {
           if (obj.type === 'lion3d') {
-            obj.x3d = +clamp(num(obj.x3d, 0) + dx * 0.03, -3, 3).toFixed(2);
-            obj.y3d = +clamp(num(obj.y3d, 0) - dy * 0.03, -0.5, 2).toFixed(2);
+            obj.x3d = +clamp(num(obj.x3d, 0) + dx * 0.03, -4.5, 4.5).toFixed(2);
+            obj.y3d = +clamp(num(obj.y3d, 0) - dy * 0.03, -4.2, 6.8).toFixed(2);
             renderSceneFrame(performance.now()); syncLionPlaceInputs(obj);
             call('patchObject', { id: obj.id, checkpoint: true, fields: { x3d: obj.x3d, y3d: obj.y3d } }).catch(() => {});
           } else {

@@ -124,8 +124,33 @@ impl Artwork {
         self.spec = spec;
         self.shared_gifts = gifts.clone();
         self.catalog = combine_catalog(&normalized, &gifts, &trees3d, &actors3d);
+        self.load_cached_gifts();
         self.clear_cache();
         Ok(())
+    }
+
+    fn gifts_cache_path() -> std::path::PathBuf {
+        crate::vault::app_data_root().join("tiktok-gifts-cache.json")
+    }
+
+    fn load_cached_gifts(&mut self) {
+        let path = Self::gifts_cache_path();
+        if let Ok(bytes) = fs::read(&path)
+            && let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&bytes)
+            && !items.is_empty()
+        {
+            let _ = self.merge_live_gifts_inner(&items, false);
+        }
+    }
+
+    fn save_cached_gifts(&self) {
+        let path = Self::gifts_cache_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec(&self.shared_gifts) {
+            let _ = fs::write(path, bytes);
+        }
     }
 
     pub fn season_spec(&self) -> &SeasonSpec {
@@ -139,8 +164,12 @@ impl Artwork {
         }
     }
 
-    /// Merges extra TikTok room gifts fetched during live connection into the gift catalog.
+    /// Merges extra TikTok room gifts fetched during live connection into the gift catalog & persists cache.
     pub fn merge_live_gifts(&mut self, extra: &[Value]) -> usize {
+        self.merge_live_gifts_inner(extra, true)
+    }
+
+    fn merge_live_gifts_inner(&mut self, extra: &[Value], persist: bool) -> usize {
         if extra.is_empty() {
             return 0;
         }
@@ -155,12 +184,31 @@ impl Artwork {
             .filter_map(|(i, g)| Some((g["id"].as_str()?.to_owned(), i)))
             .collect();
         let mut added = 0usize;
+        let mut updated = false;
         for item in extra {
             let Some(id) = item["id"].as_str().filter(|s| !s.is_empty()) else {
                 continue;
             };
             if let Some(&idx) = by_id.get(id) {
-                current[idx] = item.clone();
+                let prev = &mut current[idx];
+                if let Some(vi) = item["vi"].as_str().filter(|s| !s.is_empty())
+                    && prev["vi"].as_str().unwrap_or("") != vi
+                {
+                    prev["vi"] = json!(vi);
+                    updated = true;
+                }
+                if let Some(src) = item["src"].as_str().filter(|s| s.starts_with("https://"))
+                    && prev["src"].as_str().unwrap_or("") != src
+                {
+                    prev["src"] = json!(src);
+                    updated = true;
+                }
+                if let Some(c) = item["coins"].as_u64().filter(|&c| c > 0)
+                    && prev["coins"].as_u64().unwrap_or(0) != c
+                {
+                    prev["coins"] = json!(c);
+                    updated = true;
+                }
             } else {
                 by_id.insert(id.to_owned(), current.len());
                 current.push(item.clone());
@@ -169,7 +217,41 @@ impl Artwork {
         }
         let merged = Value::Array(current);
         self.set_shared_gifts(merged);
+        if persist && (added > 0 || updated) {
+            self.save_cached_gifts();
+        }
         added
+    }
+
+    /// Auto-learns any unseen TikTok gift arriving live in a stream and caches it permanently.
+    pub fn learn_gift_from_event(&mut self, event: &crate::tiktok::Event) -> bool {
+        if event.kind.trim_start_matches("tiktok.") != "gift" {
+            return false;
+        }
+        let d = event.payload.get("data").filter(|v| v.is_object()).unwrap_or(&event.payload);
+        let id = d["giftId"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| d["giftId"].as_u64().map(|n| n.to_string()))
+            .unwrap_or_default();
+        let name = d["giftName"].as_str().unwrap_or("").trim();
+        let src = d["giftPictureUrl"].as_str().unwrap_or("").trim();
+        if id.is_empty() || name.is_empty() || !src.starts_with("https://") {
+            return false;
+        }
+        let coins = d["diamondCount"].as_u64().unwrap_or(1).max(1);
+        let exists = self.items("gifts").iter().any(|g| g["id"].as_str() == Some(id.as_str()));
+        if exists {
+            return false;
+        }
+        let item = json!({
+            "id": id,
+            "name": name,
+            "vi": name,
+            "coins": coins,
+            "src": src,
+        });
+        self.merge_live_gifts(&[item]) > 0
     }
 
     pub fn tree_count(&self, season_id: &str) -> Option<usize> {

@@ -692,6 +692,7 @@ impl AssetVault {
             .or_else(|_| self.read_shared_entry("three.min.js"))
     }
 
+    #[allow(dead_code)]
     pub fn stage3d_js(&self) -> Result<Vec<u8>, String> {
         self.read_shared_entry("fgs-3d-stage.js")
     }

@@ -69,6 +69,13 @@ fn default_asset_version() -> String {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct LicenseRemoteConfig {
+    #[serde(default)]
+    pub activate_url: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteFlags {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
@@ -82,6 +89,8 @@ pub struct RemoteFlags {
     pub maintenance: MaintenanceConfig,
     #[serde(default)]
     pub assets: AssetsManifest,
+    #[serde(default)]
+    pub license: LicenseRemoteConfig,
 }
 
 fn default_schema_version() -> u32 {
@@ -132,6 +141,7 @@ pub struct SyncSnapshot {
     pub total: u64,
     pub message: String,
     pub source: String, // github | cache | local
+    pub license_activate_url: String,
 }
 
 impl Default for SyncSnapshot {
@@ -143,8 +153,9 @@ impl Default for SyncSnapshot {
             percent: 0,
             downloaded: 0,
             total: 0,
-            message: "Đang kiểm tra cấu hình mùa từ GitHub…".into(),
+            message: "Đang kiểm tra chủ đề…".into(),
             source: "github".into(),
+            license_activate_url: String::new(),
         }
     }
 }
@@ -307,7 +318,7 @@ fn fetch_flags(client: &reqwest::blocking::Client) -> Result<(RemoteFlags, Strin
             }
             if !resp.status().is_success() {
                 let code = resp.status();
-                return fallback_cache(&cache_path, &format!("GitHub trả về HTTP {code}"));
+                return fallback_cache(&cache_path, &format!("Máy chủ trả về HTTP {code}"));
             }
             let etag = resp
                 .headers()
@@ -316,7 +327,7 @@ fn fetch_flags(client: &reqwest::blocking::Client) -> Result<(RemoteFlags, Strin
                 .map(str::to_owned);
             let bytes = resp.bytes().map_err(|e| e.to_string())?;
             let parsed: RemoteFlags = serde_json::from_slice(&bytes)
-                .map_err(|e| format!("JSON flags.json trên GitHub không hợp lệ: {e}"))?;
+                .map_err(|e| format!("JSON flags.json không hợp lệ: {e}"))?;
             let _ = fs::create_dir_all(&cache);
             let _ = fs::write(&cache_path, &bytes);
             if let Some(tag) = etag {
@@ -324,7 +335,7 @@ fn fetch_flags(client: &reqwest::blocking::Client) -> Result<(RemoteFlags, Strin
             }
             Ok((parsed, "github".into()))
         }
-        Err(err) => fallback_cache(&cache_path, &format!("Không kết nối được GitHub: {err}")),
+        Err(err) => fallback_cache(&cache_path, &format!("Không kết nối được máy chủ: {err}")),
     }
 }
 
@@ -445,7 +456,7 @@ fn ensure_pack(
         s.percent = 0;
         s.downloaded = 0;
         s.total = desc.size;
-        s.message = format!("Đang tải gói mã hóa {label}…");
+        s.message = format!("Đang tải tài nguyên {label}…");
     });
 
     let mut resp = client
@@ -481,7 +492,7 @@ fn ensure_pack(
                 s.downloaded = downloaded;
                 s.total = total;
                 s.message = format!(
-                    "Đang tải gói mã hóa {label} ({pct}% · {:.1}/{:.1} MB)…",
+                    "Đang tải tài nguyên {label} ({pct}% · {:.1}/{:.1} MB)…",
                     downloaded as f64 / 1_048_576.0,
                     total.max(1) as f64 / 1_048_576.0
                 );
@@ -494,7 +505,7 @@ fn ensure_pack(
     update_snap(snap, wake, |s| {
         s.phase = "verifying".into();
         s.percent = 100;
-        s.message = format!("Đang xác thực toàn vẹn & chữ ký mã hóa {label}…");
+        s.message = format!("Đang kiểm tra tài nguyên {label}…");
     });
 
     if !desc.sha256.is_empty() {
@@ -522,7 +533,7 @@ fn sync_once(
     update_snap(snap, wake, |s| {
         if s.phase != "ready" {
             s.phase = "checking".into();
-            s.message = "Đang kiểm tra cấu hình mùa từ GitHub…".into();
+            s.message = "Đang kiểm tra chủ đề…".into();
         }
     });
 
@@ -533,7 +544,7 @@ fn sync_once(
             if !last_loaded_sig.is_empty() {
                 return;
             }
-            let msg = format!("Không thể tải cấu hình mùa từ GitHub: {err}");
+            let msg = format!("Không thể tải cấu hình mùa: {err}");
             update_snap(snap, wake, |s| {
                 s.phase = "error".into();
                 s.message = msg.clone();
@@ -546,6 +557,13 @@ fn sync_once(
             return;
         }
     };
+
+    if !flags.license.activate_url.trim().is_empty() {
+        let lic_url = flags.license.activate_url.trim().to_owned();
+        update_snap(snap, wake, |s| {
+            s.license_activate_url = lic_url;
+        });
+    }
 
     let active_season = match resolve_exclusive_season(&flags) {
         SeasonDecision::Active(sid) => sid,

@@ -1,15 +1,16 @@
 {
-  "version": "2.2.0",
-  "releasedAt": "2026-12-31T04:27:27Z",
+  "version": "2.3.0",
+  "releasedAt": "2026-12-31T08:20:21Z",
   "minRequired": "2.0.0",
   "changelog": [
-    "Tích hợp bộ 3D Eteru V2 (5 Đào cổ thụ + 5 Mai vàng + Lân 3D độc lập 8 phối màu), xóa bỏ hoàn toàn 3D cũ",
-    "Hỗ trợ nhiều Con Lân 3D xuất hiện cùng lúc (tối đa 6 con trên 1 WebGL2 context 60 FPS) kèm đầy đủ 35 động tác, vị trí/kích thước và câu đối tùy chỉnh",
-    "Tự động map điểm bám 3D theo cành cây lắc theo gió thật + chuẩn Import mô-đun 3D rời (.fgs3d / .vfx.json)",
-    "Thêm hệ thống Quy tắc Sự kiện TikTok LIVE (quà, xu, combo, mốc tim, follow, share, chat) kích hoạt Lân múa & câu đối động {sender}/{gift}/{qty} đồng bộ OBS"
+    "Thiết kế lại toàn bộ giao diện TikTok Đỏ-Đen độ tương phản cao, thu gọn khung xem trước 9:16 và nút Ẩn/Hiện xem trước",
+    "Nâng cấp tab Sự kiện LIVE thành bảng luật 1 dòng hỗ trợ 50-200+ luật, Modal sửa luật 2 cột và kho chọn 100% quà TikTok",
+    "Thêm sự kiện Vào phòng (member_join) cho cả Cây 3D và Lân múa 3D (chống spam, lọc VIP, câu đối {sender})",
+    "Nâng cấp dây treo mềm Bézier bậc 3, con lắc kép đàn hồi và sửa lỗi cho phép đổi kích thước từng quà treo trên cây",
+    "Tích hợp hệ thống kích hoạt bản quyền Pro theo danh sách 500 Key GitHub + khóa phần cứng 1 máy (HWID + DPAPI + Ed25519)"
   ],
-  "downloadUrl": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/releases-bin/FestivalGiftStudio-v2.2.0-win64.zip",
-  "size": 41715023,
-  "sha256": "9bd64f6ed90e3baa100d20b7025d30b02315b75eb6958e47c9faa844014b32f2",
-  "signature": "6jYbpFWjGgL+BtjRP/P1wmcRavPVmEITJ7nrrLHseErwNOYmSlpnbu3z5p63xhttg0OPXD5xrobawDWBfaAODg=="
+  "downloadUrl": "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/releases-bin/FestivalGiftStudio-v2.3.0-win64.zip",
+  "size": 38388989,
+  "sha256": "4ad4d7bc50220f6000d4f2e953b7a07cebebf4d4ccf5f935fac844c2bb6f8f94",
+  "signature": "2C0f+cka3EQkSvIKHPoWESuou6FQ+jUxb1k/aXnJeTS9pMJG2iIZgyXsHkuqcPw0rmaTphhDmEm1x35tSOhBAw=="
 }

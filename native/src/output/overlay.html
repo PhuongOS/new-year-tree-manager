@@ -118,6 +118,7 @@ function sync3dStage(now=Date.now()){
    transform:{treeX:n(project.treeX,0),treeY:n(project.treeY,0),treeScale:n(project.treeScale,100),treeRot:n(project.treeRot,0)},
    customOffsets:project.hangPoints3d||{},
    milestone:{effects:activeHeartFx(now),startedAt:n(live.heartStormFrom,0),untilAt:n(live.heartStormUntil,0),seq:n(live.heartStormSeq,0)},
+   sceneFx:live.scene3dRuntime||{},
    hidden:false,
   });
  }else{
@@ -175,25 +176,29 @@ function drawApricot(x,y,r,rot,alpha){
 function particles(ms){
  const speed=clamp(n(project.fxSpeed,100),0,400)/100,power=clamp(n(project.fxPower,100),0,300)/100;
  const time=ms/1000*speed,now=Date.now(),tetMode=project.seasonId==='tet',msFx=activeHeartFx(now),msActive=msFx.length>0;
+ const sfx=project.live?.scene3dRuntime||{};
+ const sfxPetal=n(sfx.petalUntil,0)>now,sfxStar=n(sfx.starUntil,0)>now;
  const msElapsed=msActive?Math.max(0,(now-n(project.live?.heartStormFrom,0))/1000):0;
  const msLeft=msActive?Math.max(0,(n(project.live?.heartStormUntil,0)-now)/1000):0;
  const msEnv=msActive?clamp(Math.min(msElapsed/.55,msLeft/.65),0,1):0;
  for(const id of [0,3]){
-  const msMatch=id===0?msFx.includes('snow'):msFx.includes('star_twinkle');
+  const msMatch=id===0?(msFx.includes('snow')||sfxPetal):(msFx.includes('star_twinkle')||sfxStar);
   const liveFx=id===0?msMatch:(project.live?.giftBurstUntil>now||msMatch);
   if(!liveFx&&(!Array.isArray(project.fx)||!project.fx.includes(id)))continue;
-  const baseCount=id===0?(tetMode?(msMatch?44:30):(msMatch?80:55)):(msMatch?52:34);
+  const baseCount=id===0?(tetMode?(msMatch?48:30):(msMatch?80:55)):(msMatch?52:34);
   const count=Math.min(130,Math.round(baseCount*power));
   for(let i=0;i<count;i++){
    const seeded=salt=>{let v=Math.imul(i+1,salt)>>>0;let r=salt%17+1;v=((v<<r)|(v>>>(32-r)))>>>0;return (v%10007)/10007};
    const a=seeded(0xA341316C),b=seeded(0xC8013EA4),detail=seeded(0xAD90777D);
    if(id===0){
     const x=a*720+Math.sin(time*.75+b*9)*(tetMode?36:25),y=(b*1280+time*(35+detail*75))%1280;
-    const alpha=((tetMode?150+detail*95:75+detail*130)/255)*(msMatch&&!(Array.isArray(project.fx)&&project.fx.includes(0))?msEnv:1);
+    const fxEnv=sfxPetal?1:(msMatch&&!(Array.isArray(project.fx)&&project.fx.includes(0))?msEnv:1);
+    const alpha=((tetMode?150+detail*95:75+detail*130)/255)*fxEnv;
     if(tetMode){drawApricot(x,y,5.2+detail*6.5,time*(.8+detail*1.5)+i*1.3,alpha)}
     else{ctx.beginPath();ctx.fillStyle=`rgba(244,252,255,${alpha})`;ctx.arc(x,y,1.5+detail*4,0,Math.PI*2);ctx.fill()}
    }else{
-    const alpha=Math.pow(Math.max(0,Math.sin(time*2.1+detail*16)),6)*(msMatch&&!(Array.isArray(project.fx)&&project.fx.includes(3))&&n(project.live?.giftBurstUntil,0)<=now?msEnv:1);
+    const starEnv=sfxStar?1:(msMatch&&!(Array.isArray(project.fx)&&project.fx.includes(3))&&n(project.live?.giftBurstUntil,0)<=now?msEnv:1);
+    const alpha=Math.pow(Math.max(0,Math.sin(time*2.1+detail*16)),6)*starEnv;
     if(alpha<.01)continue;
     const x=40+a*640,y=140+b*1050,r=3+detail*10;
     ctx.beginPath();ctx.fillStyle=`rgba(255,243,198,${alpha})`;
@@ -247,19 +252,36 @@ function hanging(rest,result,time,reference,swing=true,hookOverride=null){
  const size=n(result.size,94),length=reference*(.48+clamp(n(rest.cord,65),0,200)/100),base=n(rest.rot,0)*Math.PI/180;
  const born=n(rest.born,0),updated=Math.max(born,n(rest.updated,born)),id=n(rest.id,0);
  const speed=clamp(n(rest.speed,100),0,300)/100,intensity=clamp(n(rest.intensity,100),0,200)/100;
- const age=Math.max(0,time-born)/1000,phase=age*speed*1.75+id*1.7;
- let angle=0;
+ const age=Math.max(0,time-born)/1000,phase=age*speed*1.65+id*1.73,kickAge=Math.max(0,time-updated)/1000;
+ let cordAngle=0,ornamentLag=0,cordVel=0,springY=0;
  if(swing){
-  const sway=Math.sin(phase)*.30*intensity,breeze=Math.sin(phase*.43+id*.9)*.05*intensity;
-  const kickAge=Math.max(0,time-updated)/1000;
-  const impulse=updated>0&&kickAge<3.5?Math.exp(-kickAge*1.35)*Math.sin(kickAge*5.2)*.24*intensity:0;
-  angle=clamp(sway+breeze+impulse,-.62,.62);
+  const sway=Math.sin(phase)*.22*intensity,breeze=Math.sin(phase*.47+id*.91)*.075*intensity+Math.sin(phase*1.63+id*2.1)*.025*intensity;
+  let impulse=0,impVel=0,impLag=0;
+  if(updated>0&&kickAge<4.0){
+   const d=Math.exp(-kickAge*1.15);
+   impulse=d*Math.sin(kickAge*5.8)*.30*intensity;
+   impVel=d*Math.cos(kickAge*5.8)*.34*intensity;
+   impLag=d*Math.sin(kickAge*5.8-.6)*.14*intensity;
+   if(kickAge<1.2)springY=Math.exp(-kickAge*3.8)*Math.sin(kickAge*11.5)*size*.11;
+  }
+  cordAngle=clamp(sway+breeze+impulse,-.62,.62);
+  ornamentLag=clamp((Math.sin(phase-.55)-Math.sin(phase))*.13*intensity+impLag,-.24,.24);
+  cordVel=Math.cos(phase)*.22*intensity+impVel;
  }
- const rotation=base+angle;
+ const cordRot=base+cordAngle,ornRot=cordRot+ornamentLag,effLen=Math.max(size*.36,length+springY);
  const hookX=hookOverride?hookOverride.x:n(rest.x,360)+Math.sin(base)*length;
  const hookY=hookOverride?hookOverride.y:n(rest.y,680)-Math.cos(base)*length;
- const x=hookX-Math.sin(rotation)*length,y=hookY+Math.cos(rotation)*length;
- Object.assign(result,{x,y,rot:rotation*180/Math.PI,_hanger:{x:hookX,y:hookY,endX:x+Math.sin(rotation)*size*.42,endY:y-Math.cos(rotation)*size*.42,width:Math.max(2.2,size*.036),radius:Math.max(3.2,size*.048)}});
+ const x=hookX-Math.sin(cordRot)*effLen,y=hookY+Math.cos(cordRot)*effLen;
+ const endX=x+Math.sin(ornRot)*size*.42,endY=y-Math.cos(ornRot)*size*.42;
+ const dx=endX-hookX,dy=endY-hookY,dist=Math.max(1,Math.hypot(dx,dy));
+ const nx=-dy/dist,ny=dx/dist,flex=clamp(-cordVel*dist*.34,-26,26),sag=Math.sin(cordAngle)*dist*.10;
+ const spark=born>0&&age>=.35&&age<1.15?Math.sin(((age-.35)/.8)*Math.PI):0;
+ Object.assign(result,{x,y,rot:ornRot*180/Math.PI,_hanger:{
+  x:hookX,y:hookY,
+  cp1x:hookX+dx*.34+nx*(flex*.85+sag),cp1y:hookY+dy*.34+ny*(flex*.85+sag),
+  cp2x:hookX+dx*.72+nx*(flex*.42)+Math.sin(ornRot)*dist*.10,cp2y:hookY+dy*.72+ny*(flex*.42)-Math.cos(ornRot)*dist*.10,
+  endX,endY,width:clamp(size*.028,1.6,4.2),radius:clamp(size*.044,2.8,6.0),sparkle:spark
+ }});
  return result;
 }
 function liveVisual(o,fallback3dIdx=0){
@@ -270,15 +292,16 @@ function liveVisual(o,fallback3dIdx=0){
  const attached=o.treeAttached!==false&&(o.treeAnchor&&typeof o.treeAnchor==='object'||is3dMode());
  if(!drop&&attached&&(project.treeHidden===true||o.attachmentUnavailable===true))return null;
  const inherited=!drop&&attached?clamp(n(project.treeOpacity,100),0,100)/100:1;
- const global=clamp(n(cfg.globalScale,100),40,200)/100,maxSize=clamp(n(cfg.maxGiftSize,150),60,300);
+ const global=clamp(n(cfg.globalScale,100),20,300)/100,maxSize=clamp(n(cfg.maxGiftSize,260),40,500);
  const decayScale=cfg.decay===true&&expiry>0?.48+.52*clamp(left,0,1):1;
  const targetSize=n(o.size,94)*decayScale;
  let grownSize=targetSize;
- if(o.liveGrowAt>0&&time>=o.liveGrowAt&&time-o.liveGrowAt<520){
-  const p=clamp((time-o.liveGrowAt)/520,0,1),ease=1-Math.pow(1-p,3),pop=1+Math.sin(p*Math.PI)*.14;
+ if(o.liveGrowAt>0&&time>=o.liveGrowAt&&time-o.liveGrowAt<560){
+  const p=clamp((time-o.liveGrowAt)/560,0,1),ease=1-Math.pow(1-p,3),pop=1+Math.sin(p*Math.PI)*.18;
   grownSize=(n(o.liveGrowFrom,n(o.size,94))*decayScale+(targetSize-n(o.liveGrowFrom,n(o.size,94))*decayScale)*ease)*pop;
  }
- const result={...o,size:Math.min(grownSize*global,maxSize)};
+ const effSize=o.manualSize===true?clamp(grownSize,16,600):Math.min(grownSize*global,maxSize);
+ const result={...o,size:effSize};
  result.opacity=n(o.opacity,100)*inherited;
  if(cfg.decay===true&&expiry>0&&!drop)result.opacity*=clamp(left*15,0,1);
  if(drop){
@@ -288,21 +311,34 @@ function liveVisual(o,fallback3dIdx=0){
   const age=Math.max(0,time-o.liveDropAt)/1000,bounce=age<.35?Math.sin(Math.PI*age/.35)*size*.20:age<.55?Math.sin(Math.PI*(age-.35)/.20)*size*.06:0;
   Object.assign(result,{size,x:floorX,y:Math.max(1201,floorY-bounce),rot:n(o.dropRotation,n(o.rot,0))});
  }else if(o.treeAttached!==false&&(o.anim==null||o.anim===10)){
-  const spinBoost=activeHeartFx(time).includes('festive_spin');
+  const sfx=cfg.scene3dRuntime||{};
+  const windBoost=n(sfx.windUntil,0)>time?55:0;
+  const spinBoost=activeHeartFx(time).includes('festive_spin')||n(sfx.spinUntil,0)>time;
   let hookOverride=null;
   if(is3dMode()&&projectedAnchors3d.length>0){
    const slot=Number.isInteger(o.hangIndex)?o.hangIndex%projectedAnchors3d.length:fallback3dIdx%projectedAnchors3d.length;
    hookOverride=projectedAnchors3d[slot];
   }
-  const rest={...o,cord:n(cfg.cord,65),speed:n(cfg.swingSpeed,100)+(spinBoost?45:0),intensity:n(cfg.swingIntensity,100)+(spinBoost?40:0),rot:hookOverride?0:n(o.rot,0)};
-  hanging(rest,result,time,Math.min(n(o.size,94)*global,maxSize),cfg.swing!==false,hookOverride);
+  const rest={...o,cord:n(cfg.cord,65),speed:n(cfg.swingSpeed,100)+(spinBoost?45:0)+windBoost,intensity:n(cfg.swingIntensity,100)+(spinBoost?40:0)+windBoost,rot:hookOverride?0:n(o.rot,0)};
+  const refSize=o.manualSize===true?clamp(n(o.size,94),16,600):Math.min(n(o.size,94)*global,maxSize);
+  hanging(rest,result,time,refSize,cfg.swing!==false,hookOverride);
   const born=n(o.born,0);
-  if(o.liveFlyIn===true&&born>0&&time>=born&&time-born<550){
-   const p=clamp((time-born)/550,0,1),ease=1-Math.pow(1-p,3);
-   result.x=360+(result.x-360)*ease+Math.sin(p*Math.PI*2)*38*(1-p);
-   result.y=1340+(result.y-1340)*ease;
-   result.size*=.72+.28*ease;
-   if(p<.75)delete result._hanger;
+  if(o.liveFlyIn===true&&born>0&&time>=born&&time-born<720){
+   const p=clamp((time-born)/720,0,1),u=1-p;
+   const c1=1.70158,c3=c1+1,overshoot=1+c3*Math.pow(p-1,3)+c1*Math.pow(p-1,2);
+   const tx=result.x,ty=result.y,sx=360+((n(o.id,1)%2?1:-1)*110),sy=1330;
+   const ctrlX=(sx+tx)*.5+(tx>=360?-85:85),ctrlY=Math.min(ty-70,740);
+   result.x=u*u*sx+2*u*p*ctrlX+p*p*tx;
+   result.y=u*u*sy+2*u*p*ctrlY+p*p*ty;
+   result.rot+=(1-p)*(1-p)*(tx>=360?-24:24);
+   result.size*=clamp(.28+.72*overshoot,.25,1.16);
+   if(p<.42){delete result._hanger}
+   else if(result._hanger){
+    const cp=clamp((p-.42)/.58,0,1),hk=result._hanger;
+    hk.endX=hk.x+(result.x-hk.x)*cp;hk.endY=hk.y+(result.y-result.size*.42-hk.y)*cp;
+    hk.cp1x=hk.x+(hk.endX-hk.x)*.35;hk.cp1y=hk.y+(hk.endY-hk.y)*.42;
+    hk.cp2x=hk.x+(hk.endX-hk.x)*.72;hk.cp2y=hk.y+(hk.endY-hk.y)*.76;
+   }
   }
  }return result;
 }
@@ -321,7 +357,7 @@ function render(ms){
  if(needs3dStage()){
   sync3dStage(now);
   if(stage3d&&stage3d.hasActiveContent()){
-   stage3d.step(ms);
+   stage3d.step(ms,now);
    projectedAnchors3d=is3dMode()?stage3d.getProjectedAnchors(n(project.live?.max,50)):[];
   }
  }else{
@@ -386,7 +422,7 @@ function render(ms){
   else if(object.type==='heartjar')src='heart_star.png';
   else if(object.type==='ball')src=source('balls',n(object.shape,0)-10);
   else if(object.type==='treeobj')w=size*.7;
-  if(object._hanger){const hook=object._hanger;ctx.save();ctx.globalAlpha=opacity;ctx.lineCap='round';ctx.strokeStyle='rgba(24,14,6,.72)';ctx.lineWidth=hook.width+2.4;ctx.beginPath();ctx.moveTo(hook.x,hook.y);ctx.lineTo(hook.endX,hook.endY);ctx.stroke();ctx.strokeStyle='#e4b254';ctx.lineWidth=hook.width;ctx.beginPath();ctx.moveTo(hook.x,hook.y);ctx.lineTo(hook.endX,hook.endY);ctx.stroke();ctx.strokeStyle='#fff5ca';ctx.lineWidth=Math.max(.8,hook.width*.42);ctx.beginPath();ctx.moveTo(hook.x,hook.y);ctx.lineTo(hook.endX,hook.endY);ctx.stroke();ctx.fillStyle='rgba(24,14,6,.72)';ctx.beginPath();ctx.arc(hook.x,hook.y,hook.radius+1.2,0,Math.PI*2);ctx.fill();ctx.fillStyle='#e4b254';ctx.beginPath();ctx.arc(hook.x,hook.y,hook.radius,0,Math.PI*2);ctx.fill();ctx.fillStyle='#fff5ca';ctx.beginPath();ctx.arc(hook.x-hook.radius*.22,hook.y-hook.radius*.22,Math.max(.8,hook.radius*.42),0,Math.PI*2);ctx.fill();ctx.strokeStyle='#e4b254';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(hook.endX,hook.endY,Math.max(1.5,hook.radius*.72),0,Math.PI*2);ctx.stroke();ctx.restore()}
+  if(object._hanger){const hook=object._hanger;const trace=()=>{ctx.beginPath();ctx.moveTo(hook.x,hook.y);if(typeof hook.cp1x==='number'&&typeof ctx.bezierCurveTo==='function')ctx.bezierCurveTo(hook.cp1x,hook.cp1y,hook.cp2x,hook.cp2y,hook.endX,hook.endY);else ctx.lineTo(hook.endX,hook.endY);};ctx.save();ctx.globalAlpha=opacity;ctx.lineCap='round';ctx.strokeStyle='rgba(10,10,16,.58)';ctx.lineWidth=hook.width+2.2;trace();ctx.stroke();ctx.strokeStyle='#f0bf5c';ctx.lineWidth=hook.width;trace();ctx.stroke();ctx.strokeStyle='#fff4cc';ctx.lineWidth=Math.max(.7,hook.width*.38);trace();ctx.stroke();ctx.fillStyle='rgba(10,10,16,.62)';ctx.beginPath();ctx.arc(hook.x,hook.y,hook.radius+1.1,0,Math.PI*2);ctx.fill();ctx.fillStyle='#f0bf5c';ctx.beginPath();ctx.arc(hook.x,hook.y,hook.radius,0,Math.PI*2);ctx.fill();ctx.fillStyle='#fff6d4';ctx.beginPath();ctx.arc(hook.x-hook.radius*.22,hook.y-hook.radius*.22,Math.max(.7,hook.radius*.4),0,Math.PI*2);ctx.fill();ctx.strokeStyle='#f6d079';ctx.lineWidth=1.4;ctx.beginPath();ctx.arc(hook.endX,hook.endY,Math.max(1.8,hook.radius*.72),0,Math.PI*2);ctx.stroke();if(hook.sparkle>.03){ctx.globalAlpha=opacity*hook.sparkle*.85;ctx.strokeStyle='#fff3c4';ctx.lineWidth=1.6;ctx.beginPath();ctx.arc(hook.x,hook.y,hook.radius*(1.4+hook.sparkle*2.4),0,Math.PI*2);ctx.stroke();}ctx.restore()}
   const filter=buildFilter(object);
   const painted=paint(src,x,y,w,h,rotation,opacity,filter);
   if(object.type==='ball'){
@@ -405,7 +441,9 @@ function render(ms){
 }
 let lastFrame=0,wasAnimating=false;
 function tick(ms){
- const animating=needs3dStage()||(Array.isArray(project.fx)&&project.fx.some(id=>id===0||id===3))||project.live?.heartStormUntil>Date.now()||project.live?.giftBurstUntil>Date.now()||(project.objects||[]).some(o=>o.live||o.anim===10||o.type==='media'&&o.mediaKind!=='image');
+ const now=Date.now(),sfx=project.live?.scene3dRuntime||{};
+ const sfxActive=n(sfx.petalUntil,0)>now||n(sfx.starUntil,0)>now||n(sfx.windUntil,0)>now||n(sfx.garlandUntil,0)>now||n(sfx.spinUntil,0)>now;
+ const animating=needs3dStage()||sfxActive||(Array.isArray(project.fx)&&project.fx.some(id=>id===0||id===3))||project.live?.heartStormUntil>now||project.live?.giftBurstUntil>now||(project.objects||[]).some(o=>o.live||o.anim===10||o.type==='media'&&o.mediaKind!=='image');
  if((animating||wasAnimating)&&ms-lastFrame>=16){render(ms);lastFrame=ms;wasAnimating=animating}
  animation=requestAnimationFrame(tick);
 }

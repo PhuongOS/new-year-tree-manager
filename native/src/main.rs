@@ -1,5 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// Only literal paths from the application's route table can be read.
+// Debug sessions read the working tree. Release builds remain self-contained.
+macro_rules! dev_asset {
+    ($path:literal) => {{
+        #[cfg(debug_assertions)]
+        {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join($path);
+            std::fs::read(&path).map_err(|e| eprintln!("{}: {e}", path.display()))
+                .ok().map(std::borrow::Cow::Owned)
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            Some(std::borrow::Cow::Borrowed(
+                &include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $path))[..],
+            ))
+        }
+    }};
+}
+
 mod anchoring;
 mod artwork;
 mod dialog;
@@ -8,6 +27,7 @@ mod hanging;
 mod instance;
 mod interaction;
 mod layers;
+mod license;
 mod live;
 mod media;
 mod obs;
@@ -42,15 +62,6 @@ use wry::{
     WebViewBuilder,
     http::{Response, header},
 };
-
-const UI_HTML: &[u8] = include_bytes!("../ui/index.html");
-const UI_CSS: &[u8] = include_bytes!("../ui/style.css");
-const UI_ICONS: &[u8] = include_bytes!("../ui/icons.js");
-const UI_APP: &[u8] = include_bytes!("../ui/app.js");
-const FONT_REGULAR: &[u8] = include_bytes!("../ui/assets/400Regular.woff");
-const FONT_BOLD: &[u8] = include_bytes!("../ui/assets/700Bold.woff");
-const BACKDROP_NOEL: &[u8] = include_bytes!("../ui/assets/noel.png");
-const BACKDROP_TET: &[u8] = include_bytes!("../ui/assets/tet.png");
 
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*; base-uri 'none'; form-action 'none'";
 
@@ -150,15 +161,9 @@ fn set_window_border_color(window: &tao::window::Window, season: &str, palette: 
         ) -> i32;
     }
     const DWMWA_BORDER_COLOR: u32 = 34;
-    let border_color: u32 = if season == "tet" {
-        match palette {
-            "1" => 0x0056_6238, // Ngọc Bích (#386256)
-            "2" => 0x0027_5177, // Hoàng Kim (#775127)
-            _ => 0x003B_4065,   // Đỏ Son (#65403b)
-        }
-    } else {
-        0x0048_3138 // Noel Tím
-    };
+    // Unified TikTok Dark Red-Black border (#2A2A36 in COLORREF 0x00BBGGRR)
+    let border_color: u32 = 0x0036_2A2A;
+    let _ = (season, palette);
     let hwnd = window.hwnd();
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&raw const border_color).cast(), 4);
@@ -184,7 +189,7 @@ fn configure_native_window(window: &tao::window::Window) {
     const DWMWA_BORDER_COLOR: u32 = 34;
     let hwnd = window.hwnd();
     let round: u32 = 2;
-    let border_color: u32 = 0x0048_3138;
+    let border_color: u32 = 0x0036_2A2A;
     unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&raw const border_color).cast(), 4);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const round).cast(), 4);
@@ -304,13 +309,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if !gate_for_protocol.load(Ordering::Relaxed) {
                     return Response::builder().status(503).body(Cow::Borrowed(&b"Vault not ready"[..])).unwrap();
                 }
-                let body = vault_for_protocol.read().ok().and_then(|v| v.stage3d_js().ok());
+                let stage: Option<Cow<'static, [u8]>> = dev_asset!("src/stage3d/fgs-3d-stage.js");
                 return Response::builder()
-                    .status(if body.is_some() { 200 } else { 404 })
+                    .status(if stage.is_some() { 200 } else { 404 })
                     .header(header::CONTENT_TYPE, "application/javascript; charset=utf-8")
                     .header("X-Content-Type-Options", "nosniff")
                     .header("Cache-Control", "no-store, private")
-                    .body(body.map(Cow::Owned).unwrap_or(Cow::Borrowed(&[][..])))
+                    .body(stage.unwrap_or(Cow::Borrowed(&[])))
                     .unwrap();
             }
             if let Some(rest) = path.strip_prefix("/3d/module/")
@@ -354,18 +359,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap();
             }
             let (content_type, body): (&str, Option<Cow<'static, [u8]>>) = match path {
-                "/" | "/index.html" => ("text/html; charset=utf-8", Some(Cow::Borrowed(UI_HTML))),
-                "/style.css" => ("text/css; charset=utf-8", Some(Cow::Borrowed(UI_CSS))),
-                "/icons.js" => ("application/javascript; charset=utf-8", Some(Cow::Borrowed(UI_ICONS))),
-                "/app.js" => ("application/javascript; charset=utf-8", Some(Cow::Borrowed(UI_APP))),
-                "/assets/400Regular.woff" => ("font/woff", Some(Cow::Borrowed(FONT_REGULAR))),
-                "/assets/700Bold.woff" => ("font/woff", Some(Cow::Borrowed(FONT_BOLD))),
-                "/assets/noel.png" => ("image/png", Some(Cow::Borrowed(BACKDROP_NOEL))),
-                "/assets/tet.png" => ("image/png", Some(Cow::Borrowed(BACKDROP_TET))),
-                _ => match read_vault_artwork(&vault_for_protocol, path) {
-                    Some((mime, bytes)) => (mime, Some(Cow::Owned(bytes))),
-                    None => ("application/octet-stream", None),
-                },
+                "/" | "/index.html" => ("text/html; charset=utf-8", dev_asset!("ui/index.html")),
+                "/style.css" => ("text/css; charset=utf-8", dev_asset!("ui/style.css")),
+                "/icons.js" => ("application/javascript; charset=utf-8", dev_asset!("ui/icons.js")),
+                "/app.js" => ("application/javascript; charset=utf-8", dev_asset!("ui/app.js")),
+                "/assets/400Regular.woff" => ("font/woff", dev_asset!("ui/assets/400Regular.woff")),
+                "/assets/700Bold.woff" => ("font/woff", dev_asset!("ui/assets/700Bold.woff")),
+                _ if gate_for_protocol.load(Ordering::Relaxed) => {
+                    match read_vault_artwork(&vault_for_protocol, path) {
+                        Some((mime, bytes)) => (mime, Some(Cow::Owned(bytes))),
+                        None => ("application/octet-stream", None),
+                    }
+                }
+                _ => ("application/octet-stream", None),
             };
             Response::builder()
                 .status(if body.is_some() { 200 } else { 404 })

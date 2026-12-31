@@ -291,7 +291,7 @@ fn fetch_manifest(client: &reqwest::blocking::Client) -> Result<ReleaseManifest,
         .send()
         .map_err(|e| format!("Không kiểm tra được bản cập nhật: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("GitHub trả về HTTP {}", resp.status()));
+        return Err(format!("Máy chủ cập nhật trả về HTTP {}", resp.status()));
     }
     let bytes = resp.bytes().map_err(|e| e.to_string())?;
     serde_json::from_slice(&bytes).map_err(|e| format!("Dữ liệu version.json lỗi: {e}"))
@@ -309,7 +309,7 @@ fn handle_command(
         Command::Check => {
             update_snap(snap, wake, |s| {
                 s.state = "checking".into();
-                s.message = "Đang kiểm tra bản mới từ GitHub…".into();
+                s.message = "Đang kiểm tra bản mới…".into();
             });
             match fetch_manifest(client) {
                 Ok(manifest) => {
@@ -430,7 +430,7 @@ fn download_verify_and_stage(
     update_snap(snap, wake, |s| {
         s.state = "verifying".into();
         s.percent = 100;
-        s.message = "Đang xác thực SHA-256 & chữ ký số Ed25519…".into();
+        s.message = "Đang kiểm tra bản cập nhật…".into();
     });
 
     let actual_size = fs::metadata(&part).map_err(|e| e.to_string())?.len();

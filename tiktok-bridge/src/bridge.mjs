@@ -223,6 +223,12 @@ async function attemptConnect(gen, params) {
     if (data) emit({ type: 'share', data });
   });
 
+  conn.on(WebcastEvent.MEMBER, (raw) => {
+    if (gen !== sessionGen) return;
+    const data = normalizeSocialEvent(raw, 'member');
+    if (data) emit({ type: 'member', data });
+  });
+
   conn.on(WebcastEvent.ROOM_USER, (raw) => {
     if (gen !== sessionGen) return;
     const count = normalizeViewerCount(raw);
@@ -267,6 +273,8 @@ async function attemptConnect(gen, params) {
       const items = normalizeAvailableGifts(state.availableGifts);
       if (items.length) emit({ type: 'gifts_catalog', items });
     }
+    // Always fetch full regional VN + room gift catalog asynchronously (works even in free public mode!)
+    void fetchGiftsFromTikTok(roomId, conn);
     emit({
       type: 'status',
       state: 'connected',
@@ -293,12 +301,73 @@ async function attemptConnect(gen, params) {
   }
 }
 
+async function fetchGiftsFromTikTok(roomId = '', conn = activeConn) {
+  const byId = new Map();
+  const absorb = (raw, preferVi = false) => {
+    const items = normalizeAvailableGifts(raw);
+    for (const item of items) {
+      const prev = byId.get(item.id);
+      if (!prev) {
+        byId.set(item.id, item);
+      } else {
+        byId.set(item.id, {
+          ...prev,
+          name: prev.name || item.name,
+          vi: preferVi && item.vi ? item.vi : prev.vi || item.vi,
+          coins: item.coins > 0 ? item.coins : prev.coins,
+          src: item.src || prev.src,
+        });
+      }
+    }
+  };
+
+  const headers = {
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    Accept: 'application/json, text/plain, */*',
+    Referer: 'https://www.tiktok.com/',
+  };
+  const roomQuery = roomId ? `&room_id=${encodeURIComponent(roomId)}` : '';
+  const endpoints = [
+    [`https://webcast.tiktok.com/webcast/gift/list/?aid=1988&app_language=vi-VN&region=VN${roomQuery}`, true],
+    [`https://webcast.tiktok.com/webcast/gift/list/?aid=1988&app_language=en&region=US${roomQuery}`, false],
+  ];
+  for (const [url, isVi] of endpoints) {
+    try {
+      const resp = await fetch(url, { headers, signal: AbortSignal.timeout(9000) });
+      if (resp.ok) {
+        const json = await resp.json();
+        absorb(json, isVi);
+      }
+    } catch {
+      // Non-fatal: continue with next source
+    }
+  }
+  if (conn && typeof conn.fetchAvailableGifts === 'function') {
+    try {
+      const liveList = await conn.fetchAvailableGifts();
+      absorb(liveList, true);
+    } catch {
+      // Non-fatal in free mode when Euler signing is required
+    }
+  }
+  if (byId.size > 0) {
+    emit({ type: 'gifts_catalog', items: [...byId.values()] });
+  }
+  return byId.size;
+}
+
 async function handleCommand(msg) {
   if (!msg || typeof msg !== 'object') return;
   switch (msg.cmd) {
     case 'ping':
       emit({ type: 'pong', connectorVersion: CONNECTOR_VERSION || '2.6.0' });
       break;
+    case 'fetch_gifts': {
+      const rid = String(msg.roomId || activeConn?.roomId || '');
+      await fetchGiftsFromTikTok(rid, activeConn);
+      break;
+    }
     case 'connect': {
       const username = String(msg.username || '').trim().replace(/^@+/, '');
       if (!username) {

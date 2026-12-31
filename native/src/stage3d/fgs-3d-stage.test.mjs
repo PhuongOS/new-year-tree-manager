@@ -132,3 +132,55 @@ test('getRegistry hydrates .get() even when a module pre-initialized __FGS_3D_V2
   assert.equal(typeof reg.get, 'function');
   assert.ok(reg.get('demo'));
 });
+
+test('computeTightLocalBounds excludes drifting Petals and hugs real tree geometry tightly', () => {
+  const S = loadStage();
+  class Vector3 {
+    constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
+    set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+    setFromMatrixPosition(m) { this.x = m.x; this.y = m.y; this.z = m.z; return this; }
+    applyMatrix4() { return this; }
+  }
+  class Matrix4 {
+    constructor(x = 0, y = 0, z = 0) { this.x = x; this.y = y; this.z = z; }
+    copy() { return this; }
+    invert() { return this; }
+    multiplyMatrices() { return this; }
+  }
+  const fakeTree = {
+    matrixWorld: new Matrix4(),
+    updateMatrixWorld() {},
+    traverse(fn) {
+      // Trunk mesh: [-1.8, 1.8] x [0, 3.2]
+      fn({
+        name: 'Trunk',
+        visible: true,
+        isMesh: true,
+        matrixWorld: new Matrix4(),
+        geometry: { boundingBox: { min: { x: -1.8, y: 0, z: -1.2 }, max: { x: 1.8, y: 3.2, z: 1.2 }, isEmpty: () => false } },
+      });
+      // Flowers InstancedMesh extending slightly above trunk to y=3.5
+      fn({
+        name: 'Flowers',
+        visible: true,
+        isInstancedMesh: true,
+        count: 2,
+        matrixWorld: new Matrix4(),
+        getMatrixAt(i, out) { out.x = i === 0 ? -2.1 : 2.0; out.y = i === 0 ? 1.2 : 3.5; out.z = 0.4; },
+      });
+      // Drifting Petals far away — MUST be ignored!
+      fn({
+        name: 'Petals',
+        visible: true,
+        isInstancedMesh: true,
+        count: 1,
+        matrixWorld: new Matrix4(),
+        getMatrixAt(_i, out) { out.x = 25; out.y = -15; out.z = 0; },
+      });
+    },
+  };
+  const b = S.computeTightLocalBounds({ Vector3, Matrix4 }, fakeTree);
+  assert.ok(b.min.x > -2.3 && b.max.x < 2.2, `Petals leaked into X bounds: ${b.min.x}..${b.max.x}`);
+  assert.ok(b.min.y >= -0.05 && b.max.y < 3.7, `Petals leaked into Y bounds: ${b.min.y}..${b.max.y}`);
+  assert.ok(Math.abs(b.center.y - (b.min.y + b.max.y) * 0.5) < 1e-6);
+});

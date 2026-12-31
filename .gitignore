@@ -22,6 +22,8 @@
 *.pk8
 *.key
 *.pem
+*.xlsx
+*.xls
 .fgs-release-keys/
 .env
 .env.*
@@ -33,3 +35,4 @@
 *.log
 .DS_Store
 Thumbs.db
+/.fgs-dev/

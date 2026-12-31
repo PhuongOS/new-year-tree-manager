@@ -10,6 +10,9 @@
     "enabled": false,
     "message": ""
   },
+  "license": {
+    "activateUrl": "https://fgs-license-worker.idoltoptop2023.workers.dev/activate"
+  },
   "assets": {
     "version": "2.0.0",
     "shared": {

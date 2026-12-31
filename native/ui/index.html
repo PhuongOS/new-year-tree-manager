@@ -17,15 +17,14 @@
 <main id="app" class="mode-locked">
 <header id="titlebar">
  <strong id="brand"><i data-i="gift"></i>Festival Gift Studio</strong>
- <span id="pro-badge" class="tier-pill is-pro" title="Phiên bản độc lập · Pro vĩnh viễn"><i data-i="crown"></i><span>PRO</span></span>
+ <span id="pro-badge" class="tier-pill is-pro" style="cursor:pointer" title="Xem trạng thái bản quyền & Mã máy"><i data-i="crown"></i><span>PRO</span></span>
  <span id="season-pill" class="season-pill" title="Chủ đề đang bật từ cấu hình hệ thống"><i data-i="trees"></i><span id="season-pill-label">Đang tải…</span></span>
- <label class="drop" id="tet-palette-wrap" title="Chọn bảng màu Tết" hidden><i data-i="sparkles"></i><select id="tet-palette" aria-label="Bảng màu Tết"><option value="0">Đỏ Son</option><option value="1">Ngọc Bích</option><option value="2">Hoàng Kim</option></select><i data-i="chevron-down"></i></label>
- <button id="project" title="Đổi tên dự án"><b>Giáng sinh 2026</b><i data-i="pencil"></i></button>
+ <button id="project" title="Đổi tên dự án"><b>Tết 2026</b><i data-i="pencil"></i></button>
  <button id="undo" title="Hoàn tác (Ctrl+Z)" data-i="undo-2" disabled><span>Hoàn tác</span></button>
  <button id="redo" title="Làm lại (Ctrl+Y)" data-i="redo-2" disabled><span>Làm lại</span></button>
  <button id="open" data-i="folder-open" title="Mở dự án (Ctrl+O)">Mở dự án</button>
  <button id="save" class="primary" data-i="save" title="Lưu dự án (Ctrl+S)">Lưu dự án</button>
- <button id="update-btn" class="plain update-btn" data-i="download" title="Kiểm tra cập nhật từ GitHub"><span id="update-dot" class="update-dot" hidden></span></button>
+ <button id="update-btn" class="plain update-btn" data-i="download" title="Kiểm tra cập nhật"><span id="update-dot" class="update-dot" hidden></span></button>
  <button id="full" class="plain" data-i="maximize" title="Toàn màn hình"></button>
  <span class="win-sep" aria-hidden="true"></span>
  <div class="win-controls">
@@ -42,7 +41,7 @@
   <div><em id="st-live-dot" class="offline"></em>TikTok <small id="st-live-text">Offline</small></div>
   <div><em id="st-obs-dot" class="offline"></em>OBS <small id="st-obs-text">Offline</small></div>
   <div data-i="layers"><span id="st-scene">Chưa chọn</span></div>
-  <div data-i="info"><span id="st-version">v2.2.0</span></div>
+  <div data-i="info"><span id="st-version">v2.3.0</span></div>
  </div>
 </nav>
 <section id="library" hidden>
@@ -59,7 +58,7 @@
   <button data-tgrp="custom">Tự thêm</button>
  </div>
  <label class="search"><i data-i="search"></i><input type="search" id="query" placeholder="Tìm kiếm tài nguyên" aria-label="Tìm kiếm tài nguyên"></label>
- <div class="row"><button id="upload" data-i="image-plus">Thêm ảnh</button><button id="import-3d" data-i="download" hidden>Import 3D</button><button id="jar" data-i="sparkles">Thêm hũ sao</button></div>
+ <div class="row"><button id="upload" data-i="image-plus">Thêm ảnh</button><button id="import-3d" data-i="download" hidden>Thêm 3D</button><button id="jar" data-i="sparkles">Thêm hũ sao</button></div>
  <div id="gift-controls" hidden>
   <div class="gift-ctrl-top">
    <select id="gift-sort" aria-label="Sắp xếp quà">
@@ -121,12 +120,15 @@
 <section id="vault-gate">
  <div class="ws-card gate-box">
   <div class="ws-head"><h2>Festival Gift Studio · Đang khởi động…</h2><span class="ws-badge">Đang đồng bộ</span></div>
-  <p class="ws-muted">Đang kiểm tra cấu hình mùa &amp; kho tài nguyên mã hóa từ GitHub…</p>
+  <p class="ws-muted">Đang chuẩn bị chủ đề và thư viện trang trí…</p>
   <div class="progress-bar"><div class="progress-fill" style="width:20%"></div></div>
  </div>
 </section>
 </main>
 <dialog id="modal"><h2></h2><p></p><input id="entry" maxlength="80"><div class="row"></div></dialog>
+<dialog id="rule-modal" class="rule-dialog"></dialog>
+<dialog id="gift-picker-modal" class="gift-dialog"></dialog>
+<dialog id="license-modal" class="update-dialog"></dialog>
 <dialog id="update-modal" class="update-dialog"></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="icons.js"></script>

@@ -28,8 +28,8 @@ pub fn capture(object: &mut Value, tree: Transform) {
 }
 pub fn hook_cord_length(project: &Value, size: f32) -> f32 {
     let cfg = &project["live"];
-    let global = number(cfg, "globalScale", 100.0).clamp(40.0, 200.0) / 100.0;
-    let max_size = number(cfg, "maxGiftSize", 150.0).clamp(60.0, 300.0);
+    let global = number(cfg, "globalScale", 100.0).clamp(20.0, 300.0) / 100.0;
+    let max_size = number(cfg, "maxGiftSize", 260.0).clamp(40.0, 500.0);
     let reference = (size * global).min(max_size);
     reference * (0.48 + number(cfg, "cord", 65.0).clamp(0.0, 200.0) / 100.0)
 }
@@ -149,28 +149,42 @@ pub fn sync(project: &mut Value) -> bool {
         // When a LIVE gift is pinned to a visible hang point, keep its hook locked onto that node.
         if let Some(slot) = object["hangIndex"].as_u64().map(|i| i as usize).filter(|&i| i < hang_points.len()) {
             let current = components(object);
-            let edited = object["anchorLast"].as_array().is_some_and(|last| {
+            let pos_edited = object["anchorLast"].as_array().is_some_and(|last| {
                 last.len() == 4
                     && (0..2).any(|i| last[i].as_f64().is_none_or(|v| (v as f32 - current[i]).abs() > 0.5))
             });
-            if edited {
+            let size_edited = object["anchorLast"].as_array().is_some_and(|last| {
+                last.len() == 4
+                    && last[2].as_f64().is_none_or(|v| (v as f32 - current[2]).abs() > 0.5)
+            });
+            if pos_edited {
                 // User manually dragged the gift itself away from the node -> detach slot and capture custom anchor.
                 if let Some(map) = object.as_object_mut() {
                     map.remove("hangIndex");
                 }
+                if size_edited {
+                    object["manualSize"] = json!(true);
+                }
                 capture(object, tree);
                 changed = true;
             } else {
-                let size = if let Some(ratio) = object["treeAnchor"]["sizeRatio"].as_f64() {
+                let size = if size_edited {
+                    object["manualSize"] = json!(true);
+                    current[2].clamp(12., 1200.)
+                } else if let Some(ratio) = object["treeAnchor"]["sizeRatio"].as_f64() {
                     (ratio as f32 * tree.size.y).clamp(12., 1200.)
                 } else {
                     current[2].clamp(12., 1200.)
                 };
                 let rotation = tree.rotation.to_degrees();
                 let hook = to_world(tree, hang_points[slot]);
-                let global = number(&cfg_cord, "globalScale", 100.0).clamp(40.0, 200.0) / 100.0;
-                let max_size = number(&cfg_cord, "maxGiftSize", 150.0).clamp(60.0, 300.0);
-                let reference = (size * global).min(max_size);
+                let global = number(&cfg_cord, "globalScale", 100.0).clamp(20.0, 300.0) / 100.0;
+                let max_size = number(&cfg_cord, "maxGiftSize", 260.0).clamp(40.0, 500.0);
+                let reference = if object["manualSize"] == true {
+                    size.clamp(16.0, 600.0)
+                } else {
+                    (size * global).min(max_size)
+                };
                 let cord_len = reference * (0.48 + number(&cfg_cord, "cord", 65.0).clamp(0.0, 200.0) / 100.0);
                 let rest = rest_from_hook(hook, tree.rotation, cord_len);
                 let resolved = [rest.x, rest.y, size, rotation];
@@ -423,5 +437,15 @@ impl AlphaMask {
         let vis_after = crate::live::visual(&p["objects"][0], &p, 2000).unwrap();
         near(number(&vis_after["_hanger"], "x", 0.), moved_hook.x);
         near(number(&vis_after["_hanger"], "y", 0.), moved_hook.y);
+
+        // Resizing a pinned LIVE gift retains its hangIndex AND persists the new size (never snaps back!).
+        p["live"]["decay"] = json!(false);
+        p["objects"][0]["size"] = json!(185.0);
+        assert!(sync(&mut p));
+        assert_eq!(p["objects"][0]["hangIndex"], 0);
+        assert_eq!(p["objects"][0]["manualSize"], true);
+        near(number(&p["objects"][0], "size", 0.), 185.0);
+        let vis_resized = crate::live::visual(&p["objects"][0], &p, 2000).unwrap();
+        near(number(&vis_resized, "size", 0.), 185.0);
     }
 }
