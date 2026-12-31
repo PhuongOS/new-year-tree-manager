@@ -1,0 +1,661 @@
+//! Noel LIVE rules. Network/SDK transport stays outside this deterministic engine.
+use serde_json::{Value,json};
+use std::collections::{HashMap,HashSet,VecDeque};
+use crate::{interaction::Transform,tiktok::Event,project::number};
+use crate::geom::{Pos2, Rot2, pos2, vec2};
+pub const HEART_EFFECT_IDS: &[&str] = &[
+    "snow",
+    "garland_sweep",
+    "star_twinkle",
+    "star_crown",
+    "festive_spin",
+];
+pub fn normalize_heart_effects(value:&Value)->Vec<String>{
+    let Some(arr)=value.as_array() else{return vec!["snow".into(),"garland_sweep".into()]};
+    let mut out=Vec::new();
+    for item in arr{
+        if let Some(id)=item.as_str() && HEART_EFFECT_IDS.contains(&id) && !out.iter().any(|x|x==id){
+            out.push(id.to_owned());
+        }
+    }
+    out
+}
+pub fn normalize_heart_effect_mode(value:&Value)->&'static str{
+    match value.as_str(){
+        Some("cycle")=>"cycle",
+        _=>"all",
+    }
+}
+pub fn trigger_heart_storm_with_entitlement(project:&mut Value,time:u64,multi_fx:bool)->bool{
+    ensure(project);
+    let mut selected=normalize_heart_effects(&project["live"]["heartEffects"]);
+    if !multi_fx{
+        selected.retain(|id|id=="snow");
+    }
+    if selected.is_empty(){return false}
+    let mode=if multi_fx{normalize_heart_effect_mode(&project["live"]["heartEffectMode"])}else{"all"};
+    let seq=count(&project["live"],&["heartStormSeq"],0).saturating_add(1);
+    let active=if mode=="cycle"{
+        let idx=((seq-1) as usize)%selected.len();
+        vec![selected[idx].clone()]
+    }else{
+        selected
+    };
+    let duration_s=count(&project["live"],&["heartBurstDuration"],15).clamp(5,30);
+    project["live"]["heartStormSeq"]=json!(seq);
+    project["live"]["heartStormFrom"]=json!(time);
+    project["live"]["heartStormUntil"]=json!(time+duration_s*1000);
+    project["live"]["heartStormEffects"]=json!(active);
+    true
+}
+pub fn effective_cap(cfg:&Value,entitlement_cap:Option<u32>)->usize{
+    let configured=count(cfg,&["max"],50);
+    if let Some(limit)=entitlement_cap{
+        let lim=limit.clamp(5,100) as usize;
+        if configured==0{lim}else{(configured as usize).min(lim).max(1)}
+    }else if configured==0{
+        0
+    }else{
+        configured.min(100) as usize
+    }
+}
+#[allow(dead_code)]
+pub fn enforce_cap(project:&mut Value,cap:u32)->bool{
+    let limit=cap.clamp(5,100) as usize;
+    let Some(objects)=project["objects"].as_array_mut() else{return false};
+    let mut trimmed=false;
+    while objects.iter().filter(|o|o["live"]==true).count()>limit{
+        let Some(oldest)=objects.iter().enumerate().filter(|(_,o)|o["live"]==true).min_by_key(|(_,o)|count(o,&["updated"],0)).map(|(i,_)|i) else{break};
+        objects.remove(oldest);
+        trimmed=true;
+    }
+    trimmed
+}
+pub fn defaults()->Value{json!({"enabled":true,"mode":"group","max":50,"showHangPoints":true,"names":true,"avatars":true,"auto":true,"tier":true,
+    "ttl":60,"decay":true,"drop":false,"dropScale":55,"globalScale":100,"maxGiftSize":150,"minCoins":0,"userSlots":3,"shapePool":[],
+    "swing":true,"cord":65,"swingSpeed":100,"swingIntensity":100,
+    "fx100":true,"fx1000":true,"realCount":0,"realCoins":0,"testCount":0,"testCoins":0,"heartTotal":0,"heartTestTotal":0,
+    "heartMilestone":10000,"heartBurstDuration":15,"heartEffects":["snow","garland_sweep"],"heartEffectMode":"all",
+    "heartStormUntil":0,"heartStormFrom":0,"heartStormEffects":[],"heartStormSeq":0,"history":[]})}
+pub fn ensure(project:&mut Value){
+    if !project["live"].is_object(){project["live"]=defaults();}
+    for (key,value) in defaults().as_object().unwrap(){if project["live"].get(key).is_none(){project["live"][key]=value.clone();}}
+}
+pub fn now()->u64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64}
+fn count(value:&Value,keys:&[&str],fallback:u64)->u64{keys.iter().find_map(|key|value.get(*key).and_then(|v|v.as_u64().or_else(||v.as_f64().filter(|n|n.is_finite()&&*n>=0.).map(|n|n as u64)).or_else(||v.as_str()?.parse().ok()))).unwrap_or(fallback)}
+fn text(value:&Value,keys:&[&str])->String{keys.iter().find_map(|key|value.get(*key).and_then(|v|v.as_str().map(str::to_owned).or_else(||v.as_u64().map(|n|n.to_string()))).filter(|s|!s.is_empty())).unwrap_or_default()}
+fn url(value:&Value)->String{
+    if let Some(s)=value.as_str(){return if s.starts_with("https://"){s.into()}else{String::new()}}
+    if let Some(a)=value.as_array(){return a.iter().map(url).find(|s|!s.is_empty()).unwrap_or_default()}
+    if let Some(object)=value.as_object(){for key in ["urlList","url_list","url"]{if let Some(value)=object.get(key){let s=url(value);if !s.is_empty(){return s}}}}
+    String::new()
+}
+fn first_url(value:&Value,keys:&[&str])->String{keys.iter().map(|key|url(&value[*key])).find(|s|!s.is_empty()).unwrap_or_default()}
+fn add(value:&mut Value,key:&str,n:u64){value[key]=json!(value[key].as_u64().unwrap_or(0).saturating_add(n));}
+#[derive(Clone)]pub struct Region{pub tree:Transform,pub mask:Option<std::sync::Arc<crate::anchoring::AlphaMask>>}
+impl Region{
+    #[cfg(test)]pub fn new(tree:Transform)->Self{Self{tree,mask:None}}
+    pub fn contains(&self,point:Pos2)->bool{
+        let uv=crate::anchoring::to_local(self.tree,point);
+        if let Some(mask)=&self.mask{return (0.20..=0.84).contains(&uv.y)&&mask.solid(uv)}
+        inside(uv,&[pos2(0.5,0.15),pos2(0.78,0.52),pos2(0.94,0.86),pos2(0.06,0.86),pos2(0.22,0.52)])
+    }
+    pub fn fits(&self,point:Pos2,size:f32,project:&Value)->bool{
+        if !self.contains(point){return false}
+        if let Some(poly)=project["safePoly"].as_array().filter(|p|p.len()>=3&&(project["safePolyTree"].is_null()||project["safePolyTree"]==project["treeImage"]["src"] ) ){
+            let poly=poly.iter().filter_map(|p|Some(pos2(p["x"].as_f64()? as f32,p["y"].as_f64()? as f32))).collect::<Vec<_>>();
+            let unrotated=self.tree.center+Rot2::from_angle(-self.tree.rotation)*(point-self.tree.center);
+            let root=pos2(360.+number(project,"treeX",0.),680.+number(project,"treeY",0.));
+            let local=pos2(360.,680.)+(unrotated-root)/(number(project,"treeScale",100.).clamp(10.,400.)/100.);
+            if !inside(local,&poly){return false}
+        }
+        if self.mask.is_none(){return true}
+        let size=(size*number(&project["live"],"globalScale",100.).clamp(40.,200.)/100.).min(number(&project["live"],"maxGiftSize",150.).clamp(60.,300.));
+        let cord=size*(0.48+number(&project["live"],"cord",65.).clamp(0.,200.)/100.);
+        if !self.contains(point+Rot2::from_angle(self.tree.rotation)*vec2(0.,-cord)){return false}
+        // Test the ornament footprint, not just its center. Labels remain upright outside the ornament.
+        (0..8).all(|i|{
+            let angle=i as f32*std::f32::consts::FRAC_PI_4;
+            self.contains(point+Rot2::from_angle(self.tree.rotation)*vec2(angle.cos(),angle.sin())*size*0.36)
+        })
+    }
+    fn place(&self,objects:&[Value],size:f32,coins:u64,serial:u64,project:&Value,preferred:Option<Pos2>)->Option<(Pos2,f32)>{
+        let mut size=size.max(12.);
+        for _ in 0..9{
+            let mut best:Option<(f32,Pos2)>=None;
+            for row in 0..48{for col in 0..32{
+                let uv=pos2(col as f32/31.,row as f32/47.);
+                let point=crate::anchoring::to_world(self.tree,uv);
+                if !self.fits(point,size,project)||point.x<0.||point.x>720.||point.y<0.||point.y>1280.{continue}
+                let score=if let Some(preferred)=preferred{-point.distance(preferred)}else{
+                    let spacing=objects.iter().filter(|o|o["type"]=="ball"&&o["hidden"]!=true).map(|o|{
+                        point.distance(pos2(number(o,"x",360.),number(o,"y",640.)))-(size+number(o,"size",94.))*0.52
+                    }).fold(400.,f32::min);
+                    let rank=if coins>=1000{0.1}else{0.};let band=0.30+(objects.len().min(18) as f32)*0.024-rank;
+                    spacing.min(120.)-(uv.y-band).abs()*110.+((serial+col+row*32)%7) as f32
+                };
+                if best.is_none_or(|(previous,_)|score>previous){best=Some((score,point));}
+            }}
+            if let Some((_,point))=best{return Some((point,size))}
+            if size<=12.{break}size=(size*0.75).max(12.);
+        }
+        None
+    }
+}
+/// Revalidate after a template change or a direct edit; moving the whole tree keeps local coordinates.
+pub fn constrain(project:&mut Value,region:&Region)->bool{
+    let hang_len=project["hangPoints"].as_array().map_or(0,Vec::len);
+    let Some(objects)=project["objects"].as_array()else{return false};let mut changes=Vec::new();
+    let mut clear_unavailable=Vec::new();
+    for (index,object) in objects.iter().enumerate(){
+        if object["live"]!=true||object["treeAttached"]==false{continue}
+        if project["live"]["drop"]==true&&object["liveDropAt"].as_u64().is_some_and(|at|at>0&&now()>=at){continue}
+        if let Some(slot)=object["hangIndex"].as_u64().map(|i|i as usize).filter(|&i|i<hang_len){
+            if let Some(uv)=crate::anchoring::hang_point_uv(project,slot){
+                if region.mask.as_ref().is_none_or(|mask|mask.solid(uv)){
+                    if object["attachmentUnavailable"]==true{clear_unavailable.push(index);}
+                    continue;
+                }
+            }
+        }
+        let point=pos2(number(object,"x",360.),number(object,"y",680.));let size=number(object,"size",94.);
+        if !region.fits(point,size,project){
+            changes.push((index,region.place(objects,size,0,index as u64,project,Some(point))));
+        }else if object["attachmentUnavailable"]==true{
+            changes.push((index,Some((point,size))));
+        }
+    }
+    let mut changed=false;
+    for index in clear_unavailable{
+        project["objects"][index]["attachmentUnavailable"]=json!(false);
+        changed=true;
+    }
+    for (index,placement) in changes{
+        let object=&mut project["objects"][index];
+        if let Some((point,size))=placement{
+            object["x"]=json!(point.x);object["y"]=json!(point.y);object["size"]=json!(size);object["attachmentUnavailable"]=json!(false);
+            crate::anchoring::capture(object,region.tree);changed=true;
+        }else{object["attachmentUnavailable"]=json!(true);}
+    }
+    changed
+}
+fn inside(p:Pos2,poly:&[Pos2])->bool{if poly.len()<3{return false}let mut yes=false;let mut j=poly.len()-1;for i in 0..poly.len(){let a=poly[i];let b=poly[j];if (a.y>p.y)!=(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x{yes=!yes}j=i;}yes}
+#[derive(Clone)]struct Combo{qty:u64,at:u64,ended:bool,key:String}
+#[derive(Default)]pub struct Engine{seen:HashSet<String>,seen_order:VecDeque<String>,combos:HashMap<String,Combo>,serial:u64,pub last:String,pub accepted:u64,pub ignored:u64}
+impl Engine{
+    pub fn reset(&mut self){*self=Self::default();}
+    pub fn process(&mut self,project:&mut Value,event:&Event,catalog:&Value,region:&Region,time:u64,test:bool)->bool{
+        self.process_with_entitlement(project,event,catalog,region,time,test,None,true)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_with_entitlement(&mut self,project:&mut Value,event:&Event,catalog:&Value,region:&Region,time:u64,test:bool,entitlement_cap:Option<u32>,heart_multi_fx:bool)->bool{
+        ensure(project);if project["live"]["enabled"]!=true{return false}
+        let d=event.payload.get("data").filter(|v|v.is_object()).unwrap_or(&event.payload);
+        let kind=event.kind.trim_start_matches("tiktok.");
+        if kind=="like"{return self.likes(project,d,time,test,heart_multi_fx)}
+        if kind!="gift"{return false}
+        if project["live"]["auto"]!=true{return false}
+        let gift=&d["gift"];let user=&d["user"];
+        let gid={let a=text(d,&["giftId","gift_id"]);if a.is_empty(){text(gift,&["id","giftId"])}else{a}};
+        let cat=catalog["gifts"].as_array().and_then(|rows|rows.iter().find(|g|text(g,&["id"])==gid));
+        let qty=count(d,&["repeatCount","repeat_count","count"],count(gift,&["repeatCount"],1)).clamp(1,100000);
+        let unit=count(d,&["diamondCount","diamond_count","diamonds"],count(gift,&["diamondCount"],cat.map(|c|count(c,&["coins"],0)).unwrap_or(0))).min(1_000_000_000);
+        if unit.saturating_mul(qty)<count(&project["live"],&["minCoins"],0){return false}
+        let mut identity=text(d,&["userId","user_id","uniqueId","username"]);if identity.is_empty(){identity=text(user,&["userId","id","uniqueId","displayId","username"]);}
+        let mut nick=text(d,&["nickname","nickName","sender"]);if nick.is_empty(){nick=text(user,&["nickname","nickName","displayName"]);}if nick.is_empty(){nick=d["user"].as_str().unwrap_or(&identity).to_owned();}if nick.is_empty(){nick="Khán giả".into()}
+        let name={let a=text(d,&["giftName","gift_name"]);if a.is_empty(){cat.map(|c|text(c,&["vi","name"])).filter(|s|!s.is_empty()).unwrap_or_else(||"Quà TikTok".into())}else{a}};
+        let msg=text(d,&["msgId","msg_id","transactionId","eventId"]);let msg=if msg.is_empty(){text(&d["common"],&["msgId"])}else{msg};
+        self.serial+=1;
+        if identity.is_empty(){identity=format!("anonymous:{}",if msg.is_empty(){self.serial.to_string()}else{msg.clone()});}
+        let prefix=if test{"test"}else{"real"};let mut effective=qty;let mut combo_object=String::new();
+        let gift_type=count(d,&["giftType","gift_type"],count(gift,&["type"],0));
+        let end=&d["repeatEnd"];let end=if end.is_null(){&d["repeat_end"]}else{end};let ended=end==true||end==1||end=="1"||end=="true";
+        if gift_type==1{
+            self.combos.retain(|_,c|time.saturating_sub(c.at)<=120000);
+            let group=text(d,&["groupId","group_id"]);let group=if group.is_empty()||group=="0"{"active"}else{&group};
+            let key=format!("{prefix}:{identity}:{gid}:{group}");
+            let prev=self.combos.get(&key).filter(|c|!(c.ended&&!ended&&group=="active"));
+            effective=qty.saturating_sub(prev.map(|c|c.qty).unwrap_or(0));
+            combo_object=prev.map(|c|c.key.clone()).unwrap_or_else(||format!("combo:{key}:{}",self.serial));
+            let maximum=qty.max(prev.map(|c|c.qty).unwrap_or(0));
+            self.combos.insert(key,Combo{qty:maximum,at:time,ended,key:combo_object.clone()});
+            if effective==0{self.ignored+=1;return false}
+        }else if !msg.is_empty()&&msg!="0"{
+            let key=format!("{prefix}:{identity}:{gid}:{msg}");
+            if !self.seen.insert(key.clone()){self.ignored+=1;return false}
+            self.seen_order.push_back(key);if self.seen_order.len()>2500{if let Some(old)=self.seen_order.pop_front(){self.seen.remove(&old);}}
+        }
+        let coins=unit.saturating_mul(effective);
+        let cfg=project["live"].clone();let mode=cfg["mode"].as_str().unwrap_or("group");
+        let key=match mode{"user"=>format!("{prefix}:{identity}"),"group"=>format!("{prefix}:{identity}:{gid}"),_=>if combo_object.is_empty(){format!("{prefix}:event:{}",self.serial)}else{combo_object}};
+        let mut src=first_url(d,&["giftPictureUrl","giftImageUrl","gift_image","giftImage"]);if src.is_empty(){src=first_url(gift,&["image","imageUrl"]);}if src.is_empty(){src=cat.map(|c|first_url(c,&["src"])).unwrap_or_default()}
+        if test&&d["testImage"].as_str()==Some("heart_star.png"){src="heart_star.png".into()}
+        let mut avatar=first_url(d,&["avatarUrl","avatar_url","profilePictureUrl","avatar"]);if avatar.is_empty(){avatar=first_url(user,&["profilePictureUrl","avatarThumb","avatarUrl"]);}
+        let objects=project["objects"].as_array().unwrap();
+        let existing=objects.iter().position(|o|o["live"]==true&&o["liveKey"]==key);
+        let total=existing.map(|i|count(&objects[i],&["liveCoins"],0)).unwrap_or(0).saturating_add(coins);
+        let tier=if total>=10000{150.}else if total>=5000{134.}else if total>=1000{115.}else if total>=500{104.}else if total>=100{90.}else{72.};
+        let mut size=(if cfg["tier"]==true{tier}else{94.})*number(project,"treeScale",100.)/100.;
+        let hang_points: Vec<Pos2> = project["hangPoints"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let u = p["u"].as_f64()? as f32;
+                let v = p["v"].as_f64()? as f32;
+                let uv = pos2(u, v);
+                (u.is_finite() && v.is_finite() && region.mask.as_ref().is_none_or(|m| m.solid(uv)))
+                    .then_some(uv)
+            })
+            .collect();
+        let mut chosen_slot: Option<usize> = None;
+        let point = if existing.is_none() {
+            if !hang_points.is_empty() {
+                pos2(0., 0.)
+            } else {
+                let Some((point, fitted)) = region.place(objects, size, coins, self.serial, project, None) else {
+                    self.ignored += 1;
+                    self.last = "Ảnh cây chưa có vùng treo phù hợp.".into();
+                    return false;
+                };
+                size = fitted;
+                point
+            }
+        } else {
+            pos2(0., 0.)
+        };
+        let greatest=project["objects"].as_array().unwrap().iter().filter_map(|o|o["id"].as_u64()).max().unwrap_or(0);
+        let id=count(project,&["nextId"],1).max(greatest.saturating_add(1));
+        if existing.is_none(){
+            let objects=project["objects"].as_array_mut().unwrap();
+            let slots=count(&cfg,&["userSlots"],3);let cap=effective_cap(&cfg,entitlement_cap);
+            if slots>0{while objects.iter().filter(|o|o["live"]==true&&o["liveUser"]==identity).count()>=slots.clamp(1,5) as usize{let oldest=objects.iter().enumerate().filter(|(_,o)|o["live"]==true&&o["liveUser"]==identity).min_by_key(|(_,o)|count(o,&["updated"],0)).map(|(i,_)|i).unwrap();objects.remove(oldest);}}
+            if cap>0{while objects.iter().filter(|o|o["live"]==true).count()>=cap{let oldest=objects.iter().enumerate().filter(|(_,o)|o["live"]==true).min_by_key(|(_,o)|count(o,&["updated"],0)).map(|(i,_)|i).unwrap();objects.remove(oldest);}}
+        }
+        let point = if existing.is_none() && !hang_points.is_empty() {
+            let used: HashSet<usize> = project["objects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|o| {
+                    o["live"] == true
+                        && !(cfg["drop"] == true && count(o, &["liveDropAt"], 0) > 0 && time >= count(o, &["liveDropAt"], 0))
+                })
+                .filter_map(|o| o["hangIndex"].as_u64().map(|i| i as usize))
+                .collect();
+            let slot = (0..hang_points.len())
+                .find(|i| !used.contains(i))
+                .unwrap_or_else(|| (self.serial as usize) % hang_points.len());
+            chosen_slot = Some(slot);
+            let hook = crate::anchoring::to_world(region.tree, hang_points[slot]);
+            let cord_len = crate::anchoring::hook_cord_length(project, size.clamp(12., 1200.));
+            crate::anchoring::rest_from_hook(hook, region.tree.rotation, cord_len)
+        } else {
+            point
+        };
+        let objects=project["objects"].as_array_mut().unwrap();
+        let existing=objects.iter().position(|o|o["live"]==true&&o["liveKey"]==key);
+        let index=if let Some(index)=existing{index}else{
+            let mut item = json!({"id":id,"type":"ball","live":true,"liveFlyIn":true,"test":test,"liveKey":key,"liveUser":identity,"x":point.x,"y":point.y,"rot":region.tree.rotation.to_degrees(),"size":size.clamp(12.,1200.),"born":time});
+            if let Some(slot) = chosen_slot {
+                item["hangIndex"] = json!(slot);
+            }
+            objects.push(item);
+            objects.len()-1
+        };
+        let object=&mut objects[index];add(object,"liveQty",effective);object["liveCoins"]=json!(total);
+        if object["anim"].is_null(){object["anim"]=json!(10);}
+        object["name"]=json!(format!("{name} · {nick}"));object["giftName"]=json!(name);object["sender"]=json!(nick);object["avatar"]=json!(avatar);object["src"]=json!(src);object["giftId"]=json!(gid);object["updated"]=json!(time);
+        object["username"]=json!(text(d,&["username","uniqueId"]));object["userId"]=json!(identity);
+        if existing.is_some(){
+            let previous_size=number(object,"size",size);
+            object["liveGrowFrom"]=json!(previous_size);
+            object["liveGrowAt"]=json!(time);
+            if cfg["tier"]==true{object["size"]=json!(previous_size.max(size).clamp(24.,240.));}
+        }
+        if existing.is_none(){
+            if let Some(slot) = chosen_slot {
+                let uv = hang_points[slot];
+                let resolved_size = number(object, "size", size).clamp(12., 1200.);
+                let rot = region.tree.rotation.to_degrees();
+                object["treeAttached"] = json!(true);
+                object["treeAnchor"] = json!({"u": uv.x, "v": uv.y, "sizeRatio": resolved_size / region.tree.size.y, "rotation": 0.0});
+                object["anchorLast"] = json!([point.x, point.y, resolved_size, rot]);
+            } else {
+                crate::anchoring::capture(object,region.tree);
+            }
+        }
+        let ball_count=catalog["balls"].as_array().map(|rows|rows.len() as u64).filter(|&n|n>0).unwrap_or(20);
+        let pool=cfg["shapePool"].as_array().map(|pool|pool.iter().filter_map(Value::as_u64).filter(|s|*s>=10&&*s<10+ball_count).collect::<Vec<_>>()).unwrap_or_default();
+        if object.get("shape").is_none(){object["shape"]=json!(if pool.is_empty(){10+self.serial%ball_count}else{pool[self.serial as usize%pool.len()]});}
+        object["liveTTL"]=json!(count(&cfg,&["ttl"],60).clamp(5,3600)*1000);
+        object["liveExpireAt"]=json!(if cfg["decay"]==true{time+count(object,&["liveTTL"],60000)}else{0});
+        object["liveDropAt"]=json!(if cfg["drop"]==true{time+60000}else{0});
+        project["nextId"]=json!(id.saturating_add(1));
+        let live=&mut project["live"];add(live,if test{"testCount"}else{"realCount"},effective);add(live,if test{"testCoins"}else{"realCoins"},coins);
+        if (cfg["fx100"]==true&&coins>=100)||(cfg["fx1000"]==true&&coins>1000){live["giftBurstUntil"]=json!(time+3500);live["giftBurstFrom"]=json!(time);}
+        if coins>=count(project,&["bannerThreshold"],1000){project["bannerPulse"]=json!(time);}
+        let live=&mut project["live"];let mut history=live["history"].as_array().cloned().unwrap_or_default();
+        history.insert(0,json!({"test":test,"time":time,"user":nick,"gift":name,"qty":effective,"coins":coins}));history.truncate(100);live["history"]=json!(history);
+        self.last=format!("{}{} ×{effective}",if test{"[THỬ] "}else{""},name);self.accepted+=1;true
+    }
+    fn likes(&mut self,project:&mut Value,d:&Value,time:u64,test:bool,heart_multi_fx:bool)->bool{
+        let key=if test{"heartTestTotal"}else{"heartTotal"};let old=count(&project["live"],&[key],0);
+        let total=count(d,&["totalLikeCount","totalLikes","likeTotal"],0);
+        let next=if !test&&total>0{old.max(total)}else{old.saturating_add(count(d,&["likeCount","count"],0))};if next==old{return false}
+        project["live"][key]=json!(next);let goal=count(&project["live"],&["heartMilestone"],10000).max(1);
+        if next/goal>old/goal{
+            trigger_heart_storm_with_entitlement(project,time,heart_multi_fx);
+        }
+        self.last=format!("{}+{} tim",if test{"[THỬ] "}else{""},next-old);self.accepted+=1;true
+    }
+    pub fn age(&mut self,project:&mut Value,time:u64)->bool{
+        ensure(project);let before=project["objects"].as_array().unwrap().len();let decay=project["live"]["decay"]==true;let drop=project["live"]["drop"]==true;
+        project["objects"].as_array_mut().unwrap().retain(|o|!(o["live"]==true&&decay&&count(o,&["liveExpireAt"],0)>0&&time>=count(o,&["liveExpireAt"],0)&&!(drop&&count(o,&["liveDropAt"],0)>0&&time>=count(o,&["liveDropAt"],0))));
+        before!=project["objects"].as_array().unwrap().len()
+    }
+    pub fn clear(&mut self,project:&mut Value,test_only:bool){
+        ensure(project);project["objects"].as_array_mut().unwrap().retain(|o|o["live"]!=true||(test_only&&o["test"]!=true));
+        for key in ["testCount","testCoins","heartTestTotal"]{project["live"][key]=json!(0);}
+        if !test_only{for key in ["realCount","realCoins"]{project["live"][key]=json!(0);}}
+        if let Some(history)=project["live"]["history"].as_array_mut(){history.retain(|h|test_only&&h["test"]!=true);}
+        for key in ["heartStormUntil","heartStormFrom","giftBurstUntil"]{project["live"][key]=json!(0);}
+        project["live"]["heartStormEffects"]=json!([]);
+    }
+}
+#[allow(dead_code)]
+pub fn visual(object:&Value,project:&Value,time:u64)->Option<Value>{
+    if object["live"]!=true{
+        let mut result=object.clone();
+        if object["anim"]==10&&object["type"]!="media"{crate::hanging::apply(object,&mut result,time,number(object,"size",94.),true);}
+        return Some(result)
+    }
+    let cfg=&project["live"];let drop_at=count(object,&["liveDropAt"],0);let dropped=cfg["drop"]==true&&drop_at>0&&time>=drop_at;
+    let expiry=count(object,&["liveExpireAt"],0);let ttl=count(object,&["liveTTL"],60000).max(1);
+    let left=expiry.saturating_sub(time) as f32/ttl as f32;
+    if cfg["decay"]==true&&expiry>0&&time>=expiry&&!dropped{return None}
+    if !dropped&&object["treeAttached"]!=false&&object["treeAnchor"].is_object()&&(project["treeHidden"]==true||object["attachmentUnavailable"]==true){return None}
+    let mut result=object.clone();
+    let inherited=if !dropped&&object["treeAttached"]!=false&&object["treeAnchor"].is_object(){number(project,"treeOpacity",100.).clamp(0.,100.)/100.}else{1.};
+    result["opacity"]=json!(number(object,"opacity",100.)*inherited);
+    let global=number(cfg,"globalScale",100.).clamp(40.,200.)/100.;
+    let decay_scale=if cfg["decay"]==true&&expiry>0{0.48+0.52*left.clamp(0.,1.)}else{1.};
+    let target_size=number(object,"size",94.)*decay_scale;
+    let grown_size=if let Some(grow_at)=object["liveGrowAt"].as_u64().filter(|&at|at>0&&time>=at&&time.saturating_sub(at)<520) {
+        let p=(time.saturating_sub(grow_at) as f32/520.).clamp(0.,1.);
+        let ease=1.-(1.-p).powi(3);
+        let pop=1.+(p*std::f32::consts::PI).sin()*0.14;
+        let from=number(object,"liveGrowFrom",target_size)*decay_scale;
+        (from+(target_size-from)*ease)*pop
+    }else{target_size};
+    let max_size=number(cfg,"maxGiftSize",150.).clamp(60.,300.);
+    result["size"]=json!((grown_size*global).min(max_size));
+    if cfg["decay"]==true&&expiry>0&&!dropped{result["opacity"]=json!(number(object,"opacity",100.)*inherited*(left*15.).clamp(0.,1.));}
+    if dropped{
+        let size=(100.*number(cfg,"dropScale",55.)/100.).min(max_size);
+        let index=project["objects"].as_array().unwrap().iter().filter(|o|o["live"]==true&&count(o,&["liveDropAt"],0)>0&&time>=count(o,&["liveDropAt"],0)).position(|o|o["id"]==object["id"]).unwrap_or(0);
+        let columns=(700./(size+4.)).floor().max(1.) as usize;
+        let floor_x=10.+size/2.+(index%columns) as f32*(size+4.);
+        let floor_y=1268.-size/2.-(index/columns) as f32*(size+4.);
+        let age=(time.saturating_sub(drop_at) as f32)/1000.;
+        let bounce=if age<0.35{(std::f32::consts::PI*age/0.35).sin()*size*0.20}else if age<0.55{(std::f32::consts::PI*(age-0.35)/0.20).sin()*size*0.06}else{0.};
+        result["size"]=json!(size);result["x"]=json!(floor_x);result["y"]=json!((floor_y-bounce).max(1201.));
+        result["rot"]=json!(number(object,"dropRotation",number(object,"rot",0.)));
+    }else if object["treeAttached"]!=false&&(object["anim"].is_null()||object["anim"]==10){
+        let mut rest=object.clone();
+        rest["cord"]=json!(number(cfg,"cord",65.));rest["speed"]=json!(number(cfg,"swingSpeed",100.));rest["intensity"]=json!(number(cfg,"swingIntensity",100.));
+        let reference=(number(object,"size",94.)*global).min(max_size);
+        crate::hanging::apply(&rest,&mut result,time,reference,cfg["swing"]!=false);
+        let born=count(object,&["born"],0);
+        if object["liveFlyIn"]==true&&born>0&&time>=born&&time.saturating_sub(born)<550 {
+            let p=(time.saturating_sub(born) as f32/550.).clamp(0.,1.);
+            let ease=1.-(1.-p).powi(3);
+            let tx=number(&result,"x",360.);let ty=number(&result,"y",680.);
+            let x=360.+(tx-360.)*ease+(p*std::f32::consts::TAU).sin()*38.*(1.-p);
+            let y=1340.+(ty-1340.)*ease;
+            result["x"]=json!(x);result["y"]=json!(y);
+            result["size"]=json!(number(&result,"size",94.)*(0.72+0.28*ease));
+            if p<0.75{result.as_object_mut().unwrap().remove("_hanger");}
+        }
+    }
+    Some(result)
+}
+pub fn sanitized(project:&Value)->Value{
+    let mut copy=project.clone();if let Some(objects)=copy["objects"].as_array_mut(){objects.retain(|o|o["live"]!=true);}
+    ensure(&mut copy);for key in ["realCount","realCoins","testCount","testCoins","heartTestTotal","heartStormUntil","heartStormFrom","heartStormSeq","giftBurstUntil"]{copy["live"][key]=json!(0);}
+    copy["live"]["heartStormEffects"]=json!([]);
+    copy["live"]["history"]=json!([]);copy
+}
+/// Editing history must never roll back events which arrived after the checkpoint.
+pub fn preserve_session(next:&mut Value,current:&Value){
+    ensure(next);
+    for key in ["realCount","realCoins","testCount","testCoins","heartTotal","heartTestTotal","history","heartStormUntil","heartStormFrom","heartStormEffects","heartStormSeq","giftBurstUntil","giftBurstFrom"]{
+        if let Some(value)=current["live"].get(key){next["live"][key]=value.clone();}
+    }
+    let objects=next["objects"].as_array_mut().unwrap();objects.retain(|o|o["live"]!=true);
+    let mut ids:HashSet<u64>=objects.iter().filter_map(|o|o["id"].as_u64()).collect();
+    let mut id=ids.iter().copied().max().unwrap_or(0).saturating_add(1);
+    for object in current["objects"].as_array().into_iter().flatten().filter(|o|o["live"]==true){
+        let mut object=object.clone();if let Some(old)=object["id"].as_u64(){if !ids.insert(old){while ids.contains(&id){id=id.saturating_add(1);}object["id"]=json!(id);ids.insert(id);}}
+        objects.push(object);
+    }
+}
+pub fn preference_path_for(season_id:&str)->std::path::PathBuf{
+    let base=crate::media::directory().parent().unwrap().to_path_buf();
+    if season_id==crate::season::DEFAULT_SEASON_ID {base.join("live-state.json")}
+    else {base.join(format!("live-state-{season_id}.json"))}
+}
+pub fn save_preferences(project:&Value)->std::io::Result<()>{let path=preference_path_for(crate::project::season_id(project));std::fs::create_dir_all(path.parent().unwrap())?;std::fs::write(path,serde_json::to_vec(&sanitized(project)["live"])?) }
+pub fn restore_preferences(project:&mut Value){let path=preference_path_for(crate::project::season_id(project));if let Ok(bytes)=std::fs::read(path){if let Ok(value)=serde_json::from_slice::<Value>(&bytes){if value.is_object(){project["live"]=value;}}}ensure(project);}
+
+#[cfg(test)]mod tests{
+    use super::*;
+    #[test]fn cord_and_swing_stop_on_floor_or_detach_and_do_not_affect_plain_media(){
+        let mut p=json!({"live":{"decay":false,"swing":true},"objects":[]});
+        let mut o=json!({"id":7,"live":true,"type":"ball","x":350,"y":680,"size":90,"rot":23,"born":1000});
+        let a=visual(&o,&p,1000).unwrap();let b=visual(&o,&p,2400).unwrap();
+        assert!(a["_hanger"].is_object());assert_ne!(a["x"],b["x"]);assert_eq!(a["_hanger"]["x"],b["_hanger"]["x"]);
+        p["live"]["drop"]=json!(true);o["liveDropAt"]=json!(2000);p["objects"]=json!([o]);
+        let floor=visual(&o,&p,2400).unwrap();assert!(floor["_hanger"].is_null());assert!(floor["y"].as_f64().unwrap()>1200.);
+        p["live"]["drop"]=json!(false);o["treeAttached"]=json!(false);assert!(visual(&o,&p,2400).unwrap()["_hanger"].is_null());
+        let media=json!({"type":"media","anim":10,"x":300,"y":500,"size":90});assert_eq!(visual(&media,&p,2400).unwrap(),media);
+    }
+    fn setup()->(Engine,Value,Region){let mut p=crate::project::blank();ensure(&mut p);(Engine::default(),p,Region::new(Transform{center:pos2(360.,640.),size:vec2(650.,1000.),rotation:0.}))}
+    fn gift(user:&str,id:u64,qty:u64,msg:&str)->Event{Event{kind:"tiktok.gift".into(),payload:json!({"event":"tiktok.gift","data":{"userId":user,"nickname":"Cùng tên","giftId":id,"repeatCount":qty,"diamondCount":10,"msgId":msg,"avatarUrl":"https://example.test/avatar.png","giftPictureUrl":"https://example.test/gift.png"}})}}
+    fn send(e:&mut Engine,p:&mut Value,r:&Region,event:&Event,time:u64)->bool{e.process(p,event,&json!({}),r,time,false)}
+    #[test]fn combo_counts_deltas_and_ignores_final_and_out_of_order(){
+        let(mut e,mut p,r)=setup();let mut event=gift("u1",1,1,"");event.payload["data"]["giftType"]=json!(1);event.payload["data"]["groupId"]=json!("combo1");
+        assert!(send(&mut e,&mut p,&r,&event,1000));event.payload["data"]["repeatCount"]=json!(3);assert!(send(&mut e,&mut p,&r,&event,1200));
+        event.payload["data"]["repeatEnd"]=json!(true);assert!(!send(&mut e,&mut p,&r,&event,1300));
+        event.payload["data"]["repeatCount"]=json!(2);assert!(!send(&mut e,&mut p,&r,&event,1400));
+        assert_eq!(p["live"]["realCount"],3);assert_eq!(p["live"]["realCoins"],30);assert_eq!(p["objects"][0]["liveQty"],3);
+        assert_eq!(p["objects"][0]["avatar"],"https://example.test/avatar.png");assert_eq!(p["objects"].as_array().unwrap().len(),1);
+    }
+    #[test]fn duplicate_messages_and_same_display_name_keep_distinct_identities(){
+        let(mut e,mut p,r)=setup();let a=gift("user1",1,2,"a");let b=gift("user2",1,2,"a");
+        assert!(send(&mut e,&mut p,&r,&a,1));assert!(!send(&mut e,&mut p,&r,&a,2));assert!(send(&mut e,&mut p,&r,&b,3));
+        assert_eq!(p["objects"].as_array().unwrap().len(),2);assert_eq!(p["live"]["realCount"],4);
+    }
+    #[test]fn modes_merge_by_user_or_keep_each_event(){
+        for(mode,expected)in [("user",1),("group",2),("each",3)]{
+            let(mut e,mut p,r)=setup();p["live"]["mode"]=json!(mode);
+            for(id,msg)in [(1,"a"),(2,"b"),(1,"c")]{send(&mut e,&mut p,&r,&gift("u",id,1,msg),1);}
+            assert_eq!(p["objects"].as_array().unwrap().len(),expected, "{mode}");
+        }
+    }
+    #[test]fn cap_and_user_slots_only_evict_live_objects_zero_is_unlimited(){
+        let(mut e,mut p,r)=setup();p["objects"]=json!([{"id":1,"type":"ball","name":"Trang trí thủ công"}]);p["live"]["max"]=json!(2);p["live"]["userSlots"]=json!(1);
+        send(&mut e,&mut p,&r,&gift("u1",1,1,"a"),1);send(&mut e,&mut p,&r,&gift("u1",2,1,"b"),2);assert_eq!(p["objects"].as_array().unwrap().len(),2);
+        send(&mut e,&mut p,&r,&gift("u2",1,1,"c"),3);send(&mut e,&mut p,&r,&gift("u3",1,1,"d"),4);
+        assert_eq!(p["objects"][0]["name"],"Trang trí thủ công");assert_eq!(p["objects"].as_array().unwrap().len(),3);
+        p["live"]["max"]=json!(0);p["live"]["userSlots"]=json!(0);
+        for i in 10..18{send(&mut e,&mut p,&r,&gift("u3",i,1,&i.to_string()),i);}
+        assert_eq!(p["objects"].as_array().unwrap().len(),11);
+    }
+    #[test]fn expiry_refresh_decay_drop_and_manual_objects(){
+        let(mut e,mut p,r)=setup();p["live"]["ttl"]=json!(5);send(&mut e,&mut p,&r,&gift("u",1,1,"a"),1000);
+        assert!(visual(&p["objects"][0],&p,4000).unwrap()["size"].as_f64().unwrap()<72.);
+        send(&mut e,&mut p,&r,&gift("u",1,1,"b"),5000);assert_eq!(p["objects"][0]["liveExpireAt"],10000);
+        e.age(&mut p,9999);assert_eq!(p["objects"].as_array().unwrap().len(),1);e.age(&mut p,10000);assert_eq!(p["objects"].as_array().unwrap().len(),0);
+        p["live"]["drop"]=json!(true);p["live"]["ttl"]=json!(60);send(&mut e,&mut p,&r,&gift("u",1,1,"c"),1000);e.age(&mut p,61000);
+        assert_eq!(p["objects"].as_array().unwrap().len(),1);assert!(visual(&p["objects"][0],&p,61000).unwrap()["y"].as_f64().unwrap()>1200.);
+    }
+    #[test]fn likes_monotonic_milestones_and_simulation_separate(){
+        let(mut e,mut p,r)=setup();p["objects"]=json!([{"type":"heartjar","enabled":true,"id":1}]);p["live"]["heartMilestone"]=json!(1000);
+        let event=|total,delta|Event{kind:"tiktok.like".into(),payload:json!({"data":{"totalLikeCount":total,"likeCount":delta}})};
+        send(&mut e,&mut p,&r,&event(900,10),1);send(&mut e,&mut p,&r,&event(800,10),2);assert_eq!(p["live"]["heartTotal"],900);
+        send(&mut e,&mut p,&r,&event(1000,100),3);assert_eq!(p["live"]["heartStormUntil"],15003);
+        e.process(&mut p,&event(0,500),&json!({}),&r,4,true);assert_eq!(p["live"]["heartTotal"],1000);assert_eq!(p["live"]["heartTestTotal"],500);
+        p["live"]["heartMilestone"]=json!(2000);assert_eq!(p["live"]["heartTotal"],1000);
+    }
+    #[test]fn heart_milestone_triggers_without_jar_and_supports_all_and_cycle_modes(){
+        let(mut e,mut p,r)=setup();
+        p["live"]["heartMilestone"]=json!(1000);
+        p["live"]["heartBurstDuration"]=json!(12);
+        let like=|total|Event{kind:"tiktok.like".into(),payload:json!({"data":{"totalLikeCount":total,"likeCount":1000}})};
+        // Triggers without any heartjar object, defaults to snow + garland_sweep
+        assert!(send(&mut e,&mut p,&r,&like(1000),100));
+        assert_eq!(p["live"]["heartStormFrom"],100);
+        assert_eq!(p["live"]["heartStormUntil"],12100);
+        assert_eq!(p["live"]["heartStormSeq"],1);
+        assert_eq!(p["live"]["heartStormEffects"],json!(["snow","garland_sweep"]));
+
+        // Cycle mode rotates through chosen effects on each subsequent milestone
+        p["live"]["heartEffects"]=json!(["snow","garland_sweep","star_crown"]);
+        p["live"]["heartEffectMode"]=json!("cycle");
+        p["live"]["heartStormSeq"]=json!(0);
+        assert!(send(&mut e,&mut p,&r,&like(2000),200));
+        assert_eq!(p["live"]["heartStormEffects"],json!(["snow"]));
+        assert!(send(&mut e,&mut p,&r,&like(3000),300));
+        assert_eq!(p["live"]["heartStormEffects"],json!(["garland_sweep"]));
+        assert!(send(&mut e,&mut p,&r,&like(4000),400));
+        assert_eq!(p["live"]["heartStormEffects"],json!(["star_crown"]));
+        assert!(send(&mut e,&mut p,&r,&like(5000),500));
+        assert_eq!(p["live"]["heartStormEffects"],json!(["snow"]));
+
+        // Sanitized keeps user effect preferences but clears transient storm state
+        let saved=sanitized(&p);
+        assert_eq!(saved["live"]["heartEffects"],json!(["snow","garland_sweep","star_crown"]));
+        assert_eq!(saved["live"]["heartEffectMode"],json!("cycle"));
+        assert_eq!(saved["live"]["heartStormUntil"],0);
+        assert_eq!(saved["live"]["heartStormEffects"],json!([]));
+
+        // Undo/redo preserves active storm effects & sequence
+        let mut checkpoint=crate::project::blank();
+        preserve_session(&mut checkpoint,&p);
+        assert_eq!(checkpoint["live"]["heartStormEffects"],p["live"]["heartStormEffects"]);
+        assert_eq!(checkpoint["live"]["heartStormSeq"],p["live"]["heartStormSeq"]);
+    }
+    #[test]fn catalog_fallback_and_pause_filter(){
+        let(mut e,mut p,r)=setup();let mut g=gift("u",42,2,"a");g.payload["data"].as_object_mut().unwrap().remove("diamondCount");g.payload["data"].as_object_mut().unwrap().remove("giftPictureUrl");
+        let catalog=json!({"gifts":[{"id":"42","name":"Rose","coins":5,"src":"https://example.test/rose.png"}]});
+        p["live"]["minCoins"]=json!(11);assert!(!e.process(&mut p,&g,&catalog,&r,1,false));p["live"]["minCoins"]=json!(10);
+        assert!(e.process(&mut p,&g,&catalog,&r,2,false));assert_eq!(p["objects"][0]["src"],"https://example.test/rose.png");assert_eq!(p["live"]["realCoins"],10);
+        p["live"]["auto"]=json!(false);assert!(!send(&mut e,&mut p,&r,&gift("other",2,1,"b"),3));
+        p["live"]["enabled"]=json!(false);assert!(!send(&mut e,&mut p,&r,&gift("other",2,1,"c"),4));
+    }
+    #[test]fn save_and_clear_do_not_resurrect_live_or_remove_manual_work(){
+        let(mut e,mut p,r)=setup();p["objects"]=json!([{"id":1,"type":"media","src":"my.png"}]);p["live"]["heartTotal"]=json!(1234);
+        send(&mut e,&mut p,&r,&gift("real",1,1,"a"),1);e.process(&mut p,&gift("test",1,1,"b"),&json!({}),&r,1,true);
+        e.clear(&mut p,true);assert_eq!(p["objects"].as_array().unwrap().len(),2);assert_eq!(p["live"]["realCount"],1);
+        let saved=sanitized(&p);assert_eq!(saved["objects"].as_array().unwrap().len(),1);assert_eq!(saved["live"]["heartTotal"],1234);assert_eq!(saved["live"]["realCount"],0);
+        e.clear(&mut p,false);assert_eq!(p["objects"].as_array().unwrap().len(),1);assert_eq!(p["live"]["heartTotal"],1234);
+    }
+    #[test]fn rotated_tree_placement_is_inside_silhouette(){
+        let(mut e,mut p,mut r)=setup();r.tree.rotation=0.3;r.tree.size*=0.7;
+        for i in 1..12{send(&mut e,&mut p,&r,&gift(&i.to_string(),1,1,&i.to_string()),i);}
+        for o in p["objects"].as_array().unwrap(){assert!(r.contains(pos2(number(o,"x",0.),number(o,"y",0.))));}
+    }
+    #[test]fn undo_of_manual_edits_keeps_later_live_gifts_and_counters(){
+        let(mut e,mut current,r)=setup();let mut checkpoint=current.clone();checkpoint["objects"]=json!([{"type":"media","id":1}]);
+        send(&mut e,&mut current,&r,&gift("u",1,2,"a"),1000);current["live"]["heartTotal"]=json!(777);
+        preserve_session(&mut checkpoint,&current);
+        assert_eq!(checkpoint["objects"].as_array().unwrap().len(),2);assert_eq!(checkpoint["live"]["realCount"],2);assert_eq!(checkpoint["live"]["heartTotal"],777);
+        assert_ne!(checkpoint["objects"][0]["id"],checkpoint["objects"][1]["id"]);
+    }
+    #[test]fn every_official_tree_places_gifts_on_opaque_pixels_and_retains_local_anchors(){
+        // Synthetic cone/bonsai RGBA masks so tests pass in the public repo without raw PNG files.
+        let shapes: &[(u32, u32, &str)] = &[(240, 360, "pine"), (280, 360, "wide-bonsai")];
+        for (index, &(w, h, kind)) in shapes.iter().enumerate() {
+            let mut image = image::RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 0]));
+            for y in 0..h {
+                let ny = y as f32 / h as f32;
+                if !(0.12..=0.90).contains(&ny) { continue; }
+                let half = if kind == "pine" { (ny - 0.08) * 0.48 } else { 0.42 * (1.0 - (ny - 0.52).abs()) };
+                let cx = w as f32 * 0.5;
+                for x in 0..w {
+                    if ((x as f32 - cx).abs() / w as f32) <= half.max(0.14) {
+                        image.put_pixel(x, y, image::Rgba([30, 140, 70, 255]));
+                    }
+                }
+            }
+            let mask=std::sync::Arc::new(crate::anchoring::AlphaMask::from_image(&image));
+            let(mut engine,mut p,_)=setup();p["treeImage"]=json!({"width":image.width(),"height":image.height()});
+            p["live"]["decay"]=json!(false);
+            let region=Region{tree:crate::anchoring::tree(&p).unwrap(),mask:Some(mask.clone())};
+            for user in 0..4{assert!(send(&mut engine,&mut p,&region,&gift(&user.to_string(),1,1,&user.to_string()),1000),"tree {index}: {}",engine.last);}
+            for o in p["objects"].as_array().unwrap(){assert!(region.fits(pos2(number(o,"x",0.),number(o,"y",0.)),number(o,"size",0.),&p),"tree {index}");}
+            let locals=p["objects"].as_array().unwrap().iter().map(|o|o["treeAnchor"].clone()).collect::<Vec<_>>();
+            p["treeX"]=json!(-40);p["treeY"]=json!(-50);p["treeScale"]=json!(125);p["treeRot"]=json!(31);
+            crate::anchoring::sync(&mut p);
+            let region=Region{tree:crate::anchoring::tree(&p).unwrap(),mask:Some(mask)};
+            for (o,anchor) in p["objects"].as_array().unwrap().iter().zip(locals){
+                assert_eq!(o["treeAnchor"],anchor);
+                assert!(region.fits(pos2(number(o,"x",0.),number(o,"y",0.)),number(o,"size",0.),&p),"transformed tree {index}");
+            }
+        }
+    }
+    #[test]fn switching_template_relocates_gifts_from_new_transparent_areas(){
+        let(mut engine,mut p,_)=setup();p["treeImage"]=json!({"width":700,"height":1200});p["live"]["decay"]=json!(false);
+        let mut image=image::RgbaImage::from_pixel(96,144,image::Rgba([255,0,0,255]));
+        let region=Region{tree:crate::anchoring::tree(&p).unwrap(),mask:Some(std::sync::Arc::new(crate::anchoring::AlphaMask::from_image(&image)))};
+        send(&mut engine,&mut p,&region,&gift("u",1,1,"first"),1);
+        let original=pos2(number(&p["objects"][0],"x",0.),number(&p["objects"][0],"y",0.));
+        let uv=crate::anchoring::to_local(region.tree,original);
+        for y in 0..144{for x in 0..96{if (x as f32/96.-uv.x).abs()<0.2{image.put_pixel(x,y,image::Rgba([0,0,0,0]));}}}
+        let next=Region{tree:region.tree,mask:Some(std::sync::Arc::new(crate::anchoring::AlphaMask::from_image(&image)))};
+        assert!(constrain(&mut p,&next));let o=&p["objects"][0];let point=pos2(number(o,"x",0.),number(o,"y",0.));
+        assert!(point.distance(original)>20.);assert!(next.fits(point,number(o,"size",0.),&p));
+        assert_eq!(p["live"]["realCount"],1);
+    }
+    #[test]fn custom_region_rotates_with_tree_and_visibility_inherits_parent(){
+        let(mut e,mut p,_)=setup();p["treeImage"]=json!({"width":700,"height":1200});p["live"]["decay"]=json!(false);
+        let initial=crate::anchoring::tree(&p).unwrap();let uv=pos2(0.5,0.6);let point=crate::anchoring::to_world(initial,uv);
+        p["safePoly"]=json!([{"x":point.x-90.,"y":point.y-90.},{"x":point.x+90.,"y":point.y-90.},{"x":point.x+90.,"y":point.y+90.},{"x":point.x-90.,"y":point.y+90.}]);
+        p["treeRot"]=json!(45);p["treeScale"]=json!(140);p["treeY"]=json!(-30);
+        let region=Region::new(crate::anchoring::tree(&p).unwrap());let point=crate::anchoring::to_world(region.tree,uv);
+        assert!(region.fits(point,60.,&p));send(&mut e,&mut p,&region,&gift("u",1,1,"a"),1);
+        p["treeOpacity"]=json!(30);assert!((visual(&p["objects"][0],&p,2).unwrap()["opacity"].as_f64().unwrap()-30.).abs()<0.001);
+        p["treeHidden"]=json!(true);assert!(visual(&p["objects"][0],&p,2).is_none());
+        p["objects"][0]["treeAttached"]=json!(false);assert!(visual(&p["objects"][0],&p,2).is_some());
+        p["objects"][0]["treeAttached"]=json!(true);p["live"]["drop"]=json!(true);p["objects"][0]["liveDropAt"]=json!(1);
+        assert!(visual(&p["objects"][0],&p,2).unwrap()["y"].as_f64().unwrap()>1200.);
+    }
+    #[test]fn standard_tier_caps_live_gifts_and_restricts_heart_milestone_to_snow(){
+        let(mut e,mut p,r)=setup();
+        p["live"]["max"]=json!(0); // Configured unlimited, must be capped on Standard
+        p["live"]["decay"]=json!(false);
+        p["live"]["heartMilestone"]=json!(100);
+        p["live"]["heartEffects"]=json!(["snow","garland_sweep","star_crown"]);
+        p["live"]["heartEffectMode"]=json!("cycle");
+        p["objects"]=json!([{"id":999,"type":"sticker","x":360,"y":600,"size":100}]);
+        for i in 0..30{
+            let ev=gift(&format!("user-{i}"),1,10,&format!("msg-{i}"));
+            assert!(e.process_with_entitlement(&mut p,&ev,&json!({}),&r,1000+i,false,Some(25),false));
+        }
+        let live_cnt=p["objects"].as_array().unwrap().iter().filter(|o|o["live"]==true).count();
+        assert_eq!(live_cnt,25);
+        assert!(p["objects"].as_array().unwrap().iter().any(|o|o["id"]==999));
+
+        // Heart milestone on Standard only emits "snow" even if project had Pro effects
+        let like_ev=Event{kind:"tiktok.like".into(),payload:json!({"data":{"likeCount":150}})};
+        assert!(e.process_with_entitlement(&mut p,&like_ev,&json!({}),&r,5000,false,Some(25),false));
+        assert_eq!(p["live"]["heartStormEffects"],json!(["snow"]));
+
+        // Downgrade trim via enforce_cap preserves manual objects
+        assert!(enforce_cap(&mut p,10));
+        let after_trim=p["objects"].as_array().unwrap().iter().filter(|o|o["live"]==true).count();
+        assert_eq!(after_trim,10);
+        assert!(p["objects"].as_array().unwrap().iter().any(|o|o["id"]==999));
+    }
+}

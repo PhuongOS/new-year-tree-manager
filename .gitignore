@@ -1,0 +1,31 @@
+# Build artifacts
+/native/target/
+**/target/
+/dist/
+*.exe
+*.pdb
+*.dll
+*.exp
+*.lib
+
+# Raw unencrypted assets MUST NEVER be committed to GitHub
+/raw-assets/
+/native/assets/
+*.fgspack
+*.fgs3d
+
+# Private signing keys & local secrets
+*.pk8
+*.key
+*.pem
+.fgs-release-keys/
+.env
+.env.*
+
+# Runtime / temp files
+*.part
+*.bak
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

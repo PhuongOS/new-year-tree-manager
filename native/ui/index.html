@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Festival Gift Studio</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="win-resize" data-dir="n"></div>
+<div class="win-resize" data-dir="s"></div>
+<div class="win-resize" data-dir="w"></div>
+<div class="win-resize" data-dir="e"></div>
+<div class="win-resize" data-dir="nw"></div>
+<div class="win-resize" data-dir="ne"></div>
+<div class="win-resize" data-dir="sw"></div>
+<div class="win-resize" data-dir="se"></div>
+<main id="app" class="mode-locked">
+<header id="titlebar">
+ <strong id="brand"><i data-i="gift"></i>Festival Gift Studio</strong>
+ <span id="pro-badge" class="tier-pill is-pro" title="Phiên bản độc lập · Pro vĩnh viễn"><i data-i="crown"></i><span>PRO</span></span>
+ <span id="season-pill" class="season-pill" title="Chủ đề đang bật từ cấu hình hệ thống"><i data-i="trees"></i><span id="season-pill-label">Đang tải…</span></span>
+ <label class="drop" id="tet-palette-wrap" title="Chọn bảng màu Tết" hidden><i data-i="sparkles"></i><select id="tet-palette" aria-label="Bảng màu Tết"><option value="0">Đỏ Son</option><option value="1">Ngọc Bích</option><option value="2">Hoàng Kim</option></select><i data-i="chevron-down"></i></label>
+ <button id="project" title="Đổi tên dự án"><b>Giáng sinh 2026</b><i data-i="pencil"></i></button>
+ <button id="undo" title="Hoàn tác (Ctrl+Z)" data-i="undo-2" disabled><span>Hoàn tác</span></button>
+ <button id="redo" title="Làm lại (Ctrl+Y)" data-i="redo-2" disabled><span>Làm lại</span></button>
+ <button id="open" data-i="folder-open" title="Mở dự án (Ctrl+O)">Mở dự án</button>
+ <button id="save" class="primary" data-i="save" title="Lưu dự án (Ctrl+S)">Lưu dự án</button>
+ <button id="update-btn" class="plain update-btn" data-i="download" title="Kiểm tra cập nhật từ GitHub"><span id="update-dot" class="update-dot" hidden></span></button>
+ <button id="full" class="plain" data-i="maximize" title="Toàn màn hình"></button>
+ <span class="win-sep" aria-hidden="true"></span>
+ <div class="win-controls">
+  <button id="win-min" class="plain win-btn" data-i="minus" title="Thu nhỏ"></button>
+  <button id="win-max" class="plain win-btn" data-i="square" title="Phóng to / Khôi phục"></button>
+  <button id="win-close" class="plain win-btn win-close" data-i="x" title="Đóng ứng dụng"></button>
+ </div>
+</header>
+<nav id="sidebar" hidden>
+ <button class="active" data-i="wand-sparkles" id="decor">Trang trí</button>
+ <button id="live" data-i="radio">Sự kiện LIVE</button>
+ <button id="obs" data-i="settings">Kết nối OBS</button>
+ <div class="status">
+  <div><em id="st-live-dot" class="offline"></em>TikTok <small id="st-live-text">Offline</small></div>
+  <div><em id="st-obs-dot" class="offline"></em>OBS <small id="st-obs-text">Offline</small></div>
+  <div data-i="layers"><span id="st-scene">Chưa chọn</span></div>
+  <div data-i="info"><span id="st-version">v2.0.0</span></div>
+ </div>
+</nav>
+<section id="library" hidden>
+ <h2 data-i="book-open"><span id="lib-title">Thư viện</span><button id="favorites" class="plain" data-i="heart" title="Chỉ hiện yêu thích"></button></h2>
+ <div id="tabs"></div>
+ <div id="tree-subtabs" hidden>
+  <button data-tsub="basic" class="active">Cây cơ bản</button>
+  <button data-tsub="3d">Cây 3D</button>
+ </div>
+ <label class="search"><i data-i="search"></i><input type="search" id="query" placeholder="Tìm kiếm tài nguyên" aria-label="Tìm kiếm tài nguyên"></label>
+ <div class="row"><button id="upload" data-i="image-plus">Thêm ảnh</button><button id="jar" data-i="sparkles">Thêm hũ sao</button></div>
+ <div id="gift-controls" hidden>
+  <div class="gift-ctrl-top">
+   <select id="gift-sort" aria-label="Sắp xếp quà">
+    <option value="0">Giá tăng dần</option>
+    <option value="1">Giá giảm dần</option>
+    <option value="2">Tên A–Z</option>
+   </select>
+   <button id="refresh-vault" data-i="refresh-cw" title="Đồng bộ lại kho tài nguyên">Đồng bộ</button>
+  </div>
+  <label class="gift-replace-opt"><input type="checkbox" id="replace-gift" checked><span id="replace-gift-label">Thay quà trong châu đã chọn</span></label>
+  <small id="catalog-status"></small>
+ </div>
+ <div id="grid"></div>
+ <footer><span id="count"></span><button id="prev" data-i="chevron-left" title="Trang trước"></button><span id="page"></span><button id="next" data-i="chevron-right" title="Trang sau"></button></footer>
+</section>
+<section id="workspace" hidden></section>
+<section id="stage" hidden>
+ <div id="space"></div>
+ <div class="tools">
+  <button id="preview" data-i="eye" title="Ẩn khung chọn & điểm bám">Xem trước</button>
+  <button id="layers" data-i="layers" title="Tập trung danh sách lớp">Lớp</button>
+  <button id="snap" class="active" data-i="magnet" title="Hiện điểm bám treo quà & căn giữa">Điểm bám</button>
+  <span class="drop" title="Khung cố định 9:16" data-i="lock">9:16</span>
+  <button id="expand" data-i="expand" title="Chế độ tập trung"></button>
+ </div>
+ <div id="viewport">
+  <div id="board">
+   <canvas id="cord-canvas" width="720" height="1280"></canvas>
+   <div id="scene-objects"></div>
+   <canvas id="fx-canvas" width="720" height="1280"></canvas>
+   <div id="hang-layer"></div>
+  </div>
+ </div>
+ <div class="bar">
+  <button id="hand" title="Di chuyển khung" data-i="hand"></button>
+  <button id="pointer" class="active" title="Chọn đối tượng" data-i="mouse-pointer-2"></button>
+  <hr><button id="minus" data-i="minus" title="Thu nhỏ"></button><output id="zoom-out">100%</output><button id="plus" data-i="plus" title="Phóng to"></button>
+  <hr><button id="fit" data-i="scan">Vừa khung</button>
+ </div>
+</section>
+<section id="inspector" hidden>
+ <div class="row"><button class="active" id="props" data-i="sliders-horizontal">Thuộc tính</button><button id="fx" data-i="sparkles">Hiệu ứng</button></div>
+ <button id="rename" class="plain"><img alt="" hidden><b>Chưa chọn lớp</b><i data-i="pencil"></i></button>
+ <article>
+  <h3><span id="panel-kind">Biến đổi</span><button id="reset" class="plain" data-i="rotate-ccw">Đặt lại</button></h3>
+  <div id="fields"></div>
+  <div id="extra-props"></div>
+ </article>
+ <h3 data-i="layers">Lớp trang trí</h3>
+ <div id="list"></div>
+ <footer>
+  <button id="add" class="primary" data-i="plus">Thêm lớp</button>
+  <button id="copy" data-i="copy" title="Nhân bản (Ctrl+D)"></button>
+  <button id="up" data-i="arrow-up" title="Lên trên"></button>
+  <button id="down" data-i="arrow-down" title="Xuống dưới"></button>
+  <button id="del" data-i="trash-2" title="Xóa lớp (Delete)"></button>
+ </footer>
+</section>
+<section id="vault-gate">
+ <div class="ws-card gate-box">
+  <div class="ws-head"><h2>Festival Gift Studio · Đang khởi động…</h2><span class="ws-badge">Đang đồng bộ</span></div>
+  <p class="ws-muted">Đang kiểm tra cấu hình mùa &amp; kho tài nguyên mã hóa từ GitHub…</p>
+  <div class="progress-bar"><div class="progress-fill" style="width:20%"></div></div>
+ </div>
+</section>
+</main>
+<dialog id="modal"><h2></h2><p></p><input id="entry" maxlength="80"><div class="row"></div></dialog>
+<dialog id="update-modal" class="update-dialog"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body></html>

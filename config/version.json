@@ -1,0 +1,16 @@
+{
+  "version": "2.0.0",
+  "releasedAt": "2026-12-31T03:09:11Z",
+  "minRequired": "2.0.0",
+  "changelog": [
+    "Phiên bản độc lập chạy trực tiếp không phụ thuộc LPS Launcher",
+    "Mở khóa Pro vĩnh viễn: toàn bộ 43 cây 3D, 5 hiệu ứng mốc tim, 3 bảng màu Tết, xuất PNG 1080x1920",
+    "Tích hợp dịch vụ tracking TikTok LIVE realtime nội bộ (nhập @username kết nối ngay)",
+    "Quản lý mùa độc quyền từ GitHub Raw + Kho tài nguyên mã hóa AES-256-GCM (.fgspack)",
+    "Tự động cập nhật từ xa qua GitHub Releases có xác thực SHA-256 + Ed25519"
+  ],
+  "downloadUrl": "https://github.com/PhuongOS/new-year-tree-manager/releases/download/v2.0.0/FestivalGiftStudio-v2.0.0-win64.zip",
+  "size": 8565198,
+  "sha256": "b0944ab3fbe7173d2a10a0ab30fa26399fb1045e7b6776e6d0f04935a3ec028d",
+  "signature": "VjcC1WW/AJ/x5JPZvKm7hPlijqUNu83DnKHyqtEiG8VPmzNFGwpHEmc2MaGVNA4w4Addm8wgHRktVz0pKfC5Aw=="
+}
