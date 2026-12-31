@@ -18,8 +18,13 @@
     "92ab0c1a7e84dca29ee5601a2563488d3e2ff0f39af9ed6e88b742fe05418e22": {
       "tier": "pro",
       "status": "active",
-      "hwid": null,
-      "boundAt": null
+      "hwid": [
+        "90c9cdf750116703d2fec621e2a61ac60f33e4002de7df9aa43b337e890d5116",
+        "abcc01af41f181db7b9b66baa96ff5a27d2fa1443fd035665f4f7e5640c87902",
+        "5f8665cd3efeb69459fbab0521daa129b49b8fd249093e1e0819dd3927cf8305",
+        "559c33b7f321f22c4e79f58eb3e614fef5251e4d6bae2f5c8dd2ff1d9281cc36"
+      ],
+      "boundAt": "2026-12-31T09:16:39.254Z"
     },
     "64b05882a377184a169cf6e79523218131b85d37fc38f056cdd7abf030f9d68c": {
       "tier": "pro",
