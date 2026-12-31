@@ -191,7 +191,10 @@ impl Studio {
             "status": snap.status,
             "error": snap.error,
             "hasApiKey": snap.has_api_key,
+            "hasSession": snap.has_session,
+            "ttTargetIdc": snap.tt_target_idc,
             "signUrl": snap.sign_url,
+            "connectorVersion": snap.connector_version,
             "recentUsernames": snap.recent_usernames,
             "counts": snap.counts,
             "recent": recent,
@@ -557,11 +560,16 @@ impl Studio {
 
         match cmd {
             "tiktokConnect" => {
-                let username = payload["username"].as_str().unwrap_or("");
-                let api_key = payload["apiKey"].as_str();
-                let clear_key = payload["clearApiKey"].as_bool().unwrap_or(false);
-                let sign_url = payload["signUrl"].as_str();
-                let msg = self.tiktok.connect(username, api_key, clear_key, sign_url)?;
+                let params = tiktok::ConnectParams {
+                    username: payload["username"].as_str().unwrap_or("").to_owned(),
+                    api_key: payload["apiKey"].as_str().map(str::to_owned),
+                    clear_api_key: payload["clearApiKey"].as_bool().unwrap_or(false),
+                    sign_url: payload["signUrl"].as_str().map(str::to_owned),
+                    session_id: payload["sessionId"].as_str().map(str::to_owned),
+                    clear_session: payload["clearSession"].as_bool().unwrap_or(false),
+                    tt_target_idc: payload["ttTargetIdc"].as_str().map(str::to_owned),
+                };
+                let msg = self.tiktok.connect(params)?;
                 Ok(self.status_snapshot(Some(&msg)))
             }
             "tiktokDisconnect" => {

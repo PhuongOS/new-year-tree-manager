@@ -100,11 +100,11 @@ const state = {
   ready: false,
   bootstrapped: false,
   rev: 0,
-  version: '2.0.0',
+  version: '2.1.0',
   activeSeason: 'noel',
   season: null,
   vaultSync: { phase: 'checking', activeSeason: null, assetVersion: '', percent: 0, downloaded: 0, total: 0, message: 'Đang kiểm tra cấu hình mùa từ GitHub…', source: 'github' },
-  update: { state: 'idle', currentVersion: '2.0.0', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
+  update: { state: 'idle', currentVersion: '2.1.0', latestVersion: null, mandatory: false, changelog: [], percent: 0, downloaded: 0, total: 0, message: '' },
   catalog: { trees: [], trees3d: [], stickers: [], banners: [], balls: [], gifts: [] },
   catalogStatus: '',
   project: { name: 'Giáng sinh 2026', seasonId: 'noel', tree: 0, treeScale: 100, treeX: 0, treeY: 0, objects: [], fx: [], live: {} },
@@ -113,7 +113,7 @@ const state = {
   redo: false,
   mediaBusy: false,
   obs: { connected: false, message: 'OBS · đang tìm…', scenes: [], selected: null, selectedAvailable: false, program: '', collection: '', sourceStatus: '', sourceReady: false, hasOutput: false },
-  tiktok: { connected: false, connecting: false, username: '', roomId: '', viewerCount: 0, status: 'Chưa kết nối', error: null, hasApiKey: false, signUrl: 'https://api.eulerstream.com', recentUsernames: [], counts: {}, recent: [], dropped: 0, accepted: 0, ignored: 0, last: '' },
+  tiktok: { connected: false, connecting: false, username: '', roomId: '', viewerCount: 0, status: 'Chưa kết nối', error: null, hasApiKey: false, hasSession: false, ttTargetIdc: 'useast5', signUrl: 'https://api.eulerstream.com', connectorVersion: '2.6.0', recentUsernames: [], counts: {}, recent: [], dropped: 0, accepted: 0, ignored: 0, last: '' },
   // UI-only state
   page: 'decor',        // 'decor' | 'live' | 'obs'
   liveTab: 'overview',  // 'overview' | 'config' | 'history'
@@ -143,6 +143,8 @@ let smokeSent = false;
 let draftTtUsername = null;
 let draftTtApiKey = '';
 let draftTtSignUrl = null;
+let draftTtSessionId = '';
+let draftTtTargetIdc = null;
 
 function showUpdateModal() {
   const dlg = byId('update-modal');
@@ -741,6 +743,7 @@ function applySnapshot(snap) {
     state.tiktok = snap.tiktok;
     if (draftTtUsername === null && snap.tiktok.username) draftTtUsername = snap.tiktok.username;
     if (draftTtSignUrl === null && snap.tiktok.signUrl) draftTtSignUrl = snap.tiktok.signUrl;
+    if (draftTtTargetIdc === null && snap.tiktok.ttTargetIdc) draftTtTargetIdc = snap.tiktok.ttTargetIdc;
   }
 
   if (snap.kind === 'full' && snap.project) {
@@ -2251,6 +2254,8 @@ function renderLiveWorkspace(ws) {
     : 'Chưa kết nối';
   const activeUser = draftTtUsername !== null ? draftTtUsername : (tt.username || '');
   const activeSignUrl = draftTtSignUrl !== null ? draftTtSignUrl : (tt.signUrl || 'https://api.eulerstream.com');
+  const activeTargetIdc = draftTtTargetIdc !== null ? draftTtTargetIdc : (tt.ttTargetIdc || 'useast5');
+  const engineVer = tt.connectorVersion || '2.6.0';
   const isBusy = tt.connected || tt.connecting;
 
   let body = '';
@@ -2278,14 +2283,20 @@ function renderLiveWorkspace(ws) {
         <div class="ws-muted"${tt.connected ? ' style="color:#89f3c2"' : ''}>${esc(tt.status || 'Nhập @username kênh đang phát TikTok LIVE để nhận quà & tim realtime.')}</div>
         ${tt.error ? `<div class="tt-err">${esc(tt.error)}</div>` : ''}
         <details>
-          <summary>Cài đặt nâng cao (EulerStream API Key · bảo mật DPAPI)</summary>
+          <summary>Cài đặt nâng cao (API Key · Session Cookie · bảo mật DPAPI)</summary>
           <div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">
-            <div class="ws-muted">Trạng thái khóa: <b>${tt.hasApiKey ? 'Đã lưu API Key (mã hóa Windows DPAPI)' : 'Đang dùng chế độ công khai (miễn phí)'}</b></div>
+            <div class="ws-muted">Động cơ kết nối: <b>zerodytrash/TikTok-Live-Connector v${esc(engineVer)}</b> · Khóa: <b>${tt.hasApiKey ? 'Đã lưu API Key (DPAPI)' : 'Miễn phí công khai'}</b></div>
             <div class="ws-row-wrap">
               <input id="tt-apikey" class="tt-text-input" style="flex:1" type="password" placeholder="${tt.hasApiKey ? 'Nhập API Key mới để thay đổi…' : 'Nhập EulerStream API Key (tùy chọn)…'}" value="${esc(draftTtApiKey)}">
               ${tt.hasApiKey ? '<button id="tt-clear-key" type="button">Xóa Key</button>' : ''}
             </div>
             <input id="tt-signurl" class="tt-text-input" type="text" placeholder="https://api.eulerstream.com" value="${esc(activeSignUrl)}">
+            <div class="ws-muted">Cookie phiên TikTok (tùy chọn · chỉ dùng cho phòng giới hạn): <b>${tt.hasSession ? 'Đã lưu sessionId (DPAPI)' : 'Chưa đặt'}</b></div>
+            <div class="ws-row-wrap">
+              <input id="tt-sessionid" class="tt-text-input" style="flex:1" type="password" placeholder="${tt.hasSession ? 'Nhập sessionId mới để thay đổi…' : 'TikTok sessionId (tùy chọn)…'}" value="${esc(draftTtSessionId)}">
+              <input id="tt-idc" class="tt-text-input" style="width:110px" type="text" placeholder="useast5" title="tt-target-idc" value="${esc(activeTargetIdc)}">
+              ${tt.hasSession ? '<button id="tt-clear-session" type="button">Xóa Cookie</button>' : ''}
+            </div>
           </div>
         </details>
         <div class="ws-grid-2" style="margin-top:2px">
@@ -2422,7 +2433,7 @@ function renderLiveWorkspace(ws) {
       </div>
       <div class="ws-card">
         <details>
-          <summary>Chẩn đoán dịch vụ TikTok LIVE (Xử lý: ${tt.accepted} · Bỏ trùng: ${tt.ignored} · Quá tải: ${tt.dropped})</summary>
+          <summary>Chẩn đoán dịch vụ TikTok LIVE · zerodytrash v${esc(engineVer)} (Xử lý: ${tt.accepted} · Bỏ trùng: ${tt.ignored} · Quá tải: ${tt.dropped})</summary>
           <div class="ws-muted" style="margin:6px 0">Kênh: @${esc(tt.username || '—')} · Room: ${esc(tt.roomId || '—')} · Sự kiện nhận: ${totalRecv}</div>
           <div class="lps-code">${esc(JSON.stringify({ connected: tt.connected, status: tt.status, counts: tt.counts, recent: (tt.recent || []).slice(0, 8) }, null, 2))}</div>
         </details>
@@ -2451,20 +2462,35 @@ function renderLiveWorkspace(ws) {
   const userInput = ws.querySelector('#tt-username');
   const keyInput = ws.querySelector('#tt-apikey');
   const signInput = ws.querySelector('#tt-signurl');
+  const sessInput = ws.querySelector('#tt-sessionid');
+  const idcInput = ws.querySelector('#tt-idc');
   if (userInput) {
     userInput.oninput = e => { draftTtUsername = e.target.value; };
     userInput.onkeydown = e => { if (e.key === 'Enter') ws.querySelector('#tt-connect-btn')?.click(); };
   }
   if (keyInput) keyInput.oninput = e => { draftTtApiKey = e.target.value; };
   if (signInput) signInput.oninput = e => { draftTtSignUrl = e.target.value; };
+  if (sessInput) sessInput.oninput = e => { draftTtSessionId = e.target.value; };
+  if (idcInput) idcInput.oninput = e => { draftTtTargetIdc = e.target.value; };
   const connBtn = ws.querySelector('#tt-connect-btn');
   if (connBtn) {
     connBtn.onclick = () => {
-      const username = (userInput?.value ?? draftTtUsername ?? '').trim();
+      const username = (userInput?.value ?? draftTtUsername ?? '').trim().replace(/^@+/, '');
+      draftTtUsername = username;
+      if (userInput) userInput.value = username;
       const apiKey = (keyInput?.value ?? draftTtApiKey ?? '').trim();
       const signUrl = (signInput?.value ?? draftTtSignUrl ?? '').trim();
+      const sessionId = (sessInput?.value ?? draftTtSessionId ?? '').trim();
+      const ttTargetIdc = (idcInput?.value ?? draftTtTargetIdc ?? '').trim();
       draftTtApiKey = '';
-      runCmd('tiktokConnect', { username, apiKey: apiKey || undefined, signUrl: signUrl || undefined });
+      draftTtSessionId = '';
+      runCmd('tiktokConnect', {
+        username,
+        apiKey: apiKey || undefined,
+        signUrl: signUrl || undefined,
+        sessionId: sessionId || undefined,
+        ttTargetIdc: ttTargetIdc || undefined,
+      });
     };
   }
   const discBtn = ws.querySelector('#tt-disconnect-btn');
@@ -2473,9 +2499,18 @@ function renderLiveWorkspace(ws) {
   if (clrKeyBtn) {
     clrKeyBtn.onclick = () => {
       draftTtApiKey = '';
-      const username = (userInput?.value ?? tt.username ?? '').trim();
+      const username = (userInput?.value ?? tt.username ?? '').trim().replace(/^@+/, '');
       if (username) runCmd('tiktokConnect', { username, clearApiKey: true });
       else toast('Nhập @username rồi nhấn Kết nối để áp dụng xóa API Key.');
+    };
+  }
+  const clrSessBtn = ws.querySelector('#tt-clear-session');
+  if (clrSessBtn) {
+    clrSessBtn.onclick = () => {
+      draftTtSessionId = '';
+      const username = (userInput?.value ?? tt.username ?? '').trim().replace(/^@+/, '');
+      if (username) runCmd('tiktokConnect', { username, clearSession: true });
+      else toast('Nhập @username rồi nhấn Kết nối để áp dụng xóa Cookie.');
     };
   }
   ws.querySelectorAll('[data-tt-pick]').forEach(btn => {

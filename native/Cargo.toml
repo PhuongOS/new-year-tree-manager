@@ -1,6 +1,6 @@
 [package]
 name = "festival-gift-studio"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 description = "Festival Gift Studio Standalone (Pro Forever) — Noel & Tet Interactive TikTok LIVE Overlay"
 
@@ -23,6 +23,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Security_Cryptography",
     "Win32_Foundation",
+    "Win32_System_JobObjects",
 ] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "gzip"] }
 tao = "0.37"
@@ -32,7 +33,6 @@ sha2 = "0.10"
 ring = "0.17"
 flate2 = "1.1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-tiktok-live-connector-rust = "0.2.0"
 
 [features]
 default = []

@@ -2,7 +2,11 @@
 /native/target/
 **/target/
 /dist/
+/native/runtime/
+/tiktok-bridge/node_modules/
+/tiktok-bridge/dist/
 *.exe
+*.blob
 *.pdb
 *.dll
 *.exp

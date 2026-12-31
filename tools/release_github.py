@@ -71,6 +71,7 @@ def main() -> None:
     parser.add_argument("--changelog", action="append", default=[], help="Changelog bullet (repeatable)")
     parser.add_argument("--min-required", default="2.0.0", help="Minimum required version")
     parser.add_argument("--skip-build", action="store_true", help="Reuse existing release binary")
+    parser.add_argument("--skip-bridge", action="store_true", help="Reuse existing runtime/fgs-tiktok-bridge.exe")
     parser.add_argument("--download-base", default="", help="Override base URL for downloadUrl (default: GitHub Releases tag)")
     parser.add_argument("--publish-gh", action="store_true", help="Create GitHub Release & upload ZIP via gh CLI")
     args = parser.parse_args()
@@ -94,6 +95,12 @@ def main() -> None:
     if not app_exe.is_file():
         sys.exit(f"Missing built app: {app_exe}")
 
+    bridge_exe = NATIVE_DIR / "runtime" / "fgs-tiktok-bridge.exe"
+    if not args.skip_bridge:
+        run(["node", str(REPO_ROOT / "tiktok-bridge" / "scripts" / "build-sea.mjs")], env=env)
+    if not bridge_exe.is_file():
+        sys.exit(f"Missing built TikTok bridge SEA: {bridge_exe}")
+
     ver = args.version.lstrip("v")
     zip_name = f"FestivalGiftStudio-v{ver}-win64.zip"
     DIST_DIR.mkdir(parents=True, exist_ok=True)
@@ -102,6 +109,7 @@ def main() -> None:
     vcruntime = find_x64_vcruntime()
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         zf.write(app_exe, "festival-gift-studio.exe")
+        zf.write(bridge_exe, "runtime/fgs-tiktok-bridge.exe")
         if vcruntime:
             print(f"Bundling verified x64 vcruntime140.dll from {vcruntime}")
             zf.write(vcruntime, "vcruntime140.dll")
