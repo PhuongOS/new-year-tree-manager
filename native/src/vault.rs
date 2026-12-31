@@ -505,13 +505,67 @@ impl AssetVault {
     }
 }
 
-/// Default vault storage directory inside `%LOCALAPPDATA%\FestivalGiftStudio\vault`.
-pub fn vault_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
+/// Checks available free disk space in bytes for the volume containing `path`.
+#[cfg(windows)]
+fn available_bytes(path: &Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    let probe = if path.exists() {
+        path.to_path_buf()
+    } else {
+        path.ancestors().find(|a| a.exists()).unwrap_or(path).to_path_buf()
+    };
+    let wide: Vec<u16> = probe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free_avail: u64 = 0;
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_avail,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 { free_avail } else { 0 }
+}
+
+#[cfg(not(windows))]
+fn available_bytes(_path: &Path) -> u64 {
+    u64::MAX
+}
+
+/// Resolves the app's persistent data root (`vault`, `cache`, `updates`, `webview2`).
+/// Uses `%LOCALAPPDATA%\FestivalGiftStudio` normally, or falls back to `<exe_dir>\.fgs-data`
+/// when `%LOCALAPPDATA%` has < 128 MB free and the executable's volume has more space.
+pub fn app_data_root() -> PathBuf {
+    if let Some(custom) = std::env::var_os("FGS_DATA_DIR") {
+        let p = PathBuf::from(custom);
+        if !p.as_os_str().is_empty() {
+            return p;
+        }
+    }
+    let local_base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("FestivalGiftStudio")
-        .join("vault")
+        .unwrap_or_else(std::env::temp_dir);
+    let default_root = local_base.join("FestivalGiftStudio");
+    const MIN_FREE_BYTES: u64 = 128 * 1024 * 1024;
+    let local_free = available_bytes(&local_base);
+    if local_free < MIN_FREE_BYTES
+        && let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        let exe_free = available_bytes(exe_dir);
+        if exe_free > local_free && exe_free >= MIN_FREE_BYTES {
+            let portable = exe_dir.join(".fgs-data");
+            if fs::create_dir_all(&portable).is_ok() {
+                return portable;
+            }
+        }
+    }
+    default_root
+}
+
+/// Vault storage directory (`<app_data_root>\vault`).
+pub fn vault_dir() -> PathBuf {
+    app_data_root().join("vault")
 }
 
 /// Windows DPAPI encryption bound to the current Windows user profile (used for API keys / secrets).

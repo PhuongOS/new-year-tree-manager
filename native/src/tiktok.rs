@@ -82,11 +82,7 @@ pub fn sanitize_username(raw: &str) -> Result<String, String> {
 }
 
 fn config_path() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("FestivalGiftStudio")
-        .join("tiktok.json")
+    crate::vault::app_data_root().join("tiktok.json")
 }
 
 fn load_config() -> (SavedConfig, Option<String>) {

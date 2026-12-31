@@ -272,10 +272,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut studio = Studio::new(wake);
 
-    let data_dir = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("FestivalGiftStudio/webview2");
+    let data_dir = vault::app_data_root().join("webview2");
     fs::create_dir_all(&data_dir)?;
     let mut web_context = wry::WebContext::new(Some(data_dir));
 

@@ -71,6 +71,7 @@ def main() -> None:
     parser.add_argument("--changelog", action="append", default=[], help="Changelog bullet (repeatable)")
     parser.add_argument("--min-required", default="2.0.0", help="Minimum required version")
     parser.add_argument("--skip-build", action="store_true", help="Reuse existing release binary")
+    parser.add_argument("--download-base", default="", help="Override base URL for downloadUrl (default: GitHub Releases tag)")
     parser.add_argument("--publish-gh", action="store_true", help="Create GitHub Release & upload ZIP via gh CLI")
     args = parser.parse_args()
 
@@ -112,12 +113,17 @@ def main() -> None:
         )
     )
 
+    dl_url = (
+        f"{args.download_base.rstrip('/')}/{zip_name}"
+        if args.download_base.strip()
+        else f"https://github.com/{REPO_SLUG}/releases/download/v{ver}/{zip_name}"
+    )
     version_manifest = {
         "version": ver,
         "releasedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "minRequired": args.min_required,
         "changelog": args.changelog or [f"Phiên bản Festival Gift Studio v{ver} (Độc lập · Pro vĩnh viễn)"],
-        "downloadUrl": f"https://github.com/{REPO_SLUG}/releases/download/v{ver}/{zip_name}",
+        "downloadUrl": dl_url,
         "size": sig_json["size"],
         "sha256": sig_json["sha256"],
         "signature": sig_json["signature"],

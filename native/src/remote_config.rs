@@ -17,7 +17,7 @@ use std::{
 use crate::vault;
 
 pub const DEFAULT_FLAGS_URL: &str =
-    "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/main/config/flags.json";
+    "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/refs/heads/main/config/flags.json";
 const REFRESH_INTERVAL_SECS: u64 = 15 * 60;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -175,11 +175,7 @@ pub struct Service {
 }
 
 fn cache_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("FestivalGiftStudio")
-        .join("cache")
+    vault::app_data_root().join("cache")
 }
 
 fn flags_url() -> String {

@@ -13,10 +13,7 @@ use std::{
 const HIDDEN: u32 = 0x08000000;
 
 pub fn directory() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("FestivalGiftStudio/media")
+    crate::vault::app_data_root().join("media")
 }
 
 fn executable(name: &str) -> PathBuf {

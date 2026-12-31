@@ -20,7 +20,7 @@ use zip::ZipArchive;
 use crate::vault;
 
 pub const DEFAULT_VERSION_URL: &str =
-    "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/main/config/version.json";
+    "https://raw.githubusercontent.com/PhuongOS/new-year-tree-manager/refs/heads/main/config/version.json";
 
 /// Ed25519 release signing public key (32 bytes, Base64).
 /// Replaced with our real generated keypair's public key before release build.
@@ -95,11 +95,7 @@ fn version_url() -> String {
 }
 
 fn updates_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("FestivalGiftStudio")
-        .join("updates")
+    vault::app_data_root().join("updates")
 }
 
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
