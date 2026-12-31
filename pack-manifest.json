@@ -1,0 +1,25 @@
+{
+  "assetVersion": "2.0.0",
+  "noel": {
+    "actors3d": 0,
+    "entries": 84,
+    "file": "noel-v2.0.0.fgspack",
+    "sha256": "997e65197c2b933980b0b3a8a5b7d0a4c4f44a64dd2edb6057cf87cb1d8d9ca7",
+    "size": 28276192,
+    "trees3d": 0
+  },
+  "shared": {
+    "entries": 4,
+    "file": "shared-v2.0.0.fgspack",
+    "sha256": "a186e746368d4d9b2256a9c0da6fea848da9358692f8926eb605b624b2c1593f",
+    "size": 1382093
+  },
+  "tet": {
+    "actors3d": 8,
+    "entries": 94,
+    "file": "tet-v2.0.0.fgspack",
+    "sha256": "c7489e823ca55e9f56a16efa0a217e7fab8139e263bce50e744eaf7c1081af5c",
+    "size": 30634630,
+    "trees3d": 10
+  }
+}
